@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { buildModel, simulate, rankTeams, targetProb } from "../js/sim.js";
+import { buildModel, simulate, rankTeams, targetProb, parseTarget, targetLabel } from "../js/sim.js";
 
 const data = JSON.parse(fs.readFileSync(new URL("./fixture.json", import.meta.url)));
 
@@ -145,4 +145,18 @@ test("live week: falls back when schedule/projections are missing", () => {
 test("no live data keeps the old behavior", () => {
   const m = buildModel(data);
   assert.equal(m.live, null);
+});
+
+test("seed ranges", () => {
+  const m = buildModel(data);
+  assert.deepEqual(parseTarget("le:4", m), { lo: 1, hi: 4 });
+  assert.deepEqual(parseTarget("range:4-6", m), { lo: 4, hi: 6 });
+  assert.equal(parseTarget("range:6-4", m), null);
+  assert.equal(parseTarget("range:1-15", m), null);
+  assert.equal(targetLabel("range:4-6", m), "a 4th–6th seed");
+  assert.equal(targetLabel("le:4", m), "the 4th seed or better");
+  const dist = [0.1, 0.1, 0.1, 0.2, 0.2, 0.1, 0.1, 0.1, 0, 0, 0, 0, 0, 0];
+  assert.ok(Math.abs(targetProb(dist, "range:4-6", m) - 0.5) < 1e-12);
+  assert.ok(Math.abs(targetProb(dist, "le:4", m) - 0.5) < 1e-12);
+  assert.ok(Math.abs(targetProb(dist, "range:1-6", m) - targetProb(dist, "playoff", m)) < 1e-12);
 });

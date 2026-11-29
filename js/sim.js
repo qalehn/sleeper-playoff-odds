@@ -357,28 +357,43 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
 }
 
 /**
- * Probability that a finishing-place distribution hits a target.
- * target: "playoff" | "bye" | "eq:N" (exactly seed N) | "le:N" (seed N or better)
+ * Targets are finishing-place ranges:
+ *   "playoff" · "bye" · "eq:N" (exactly N) · "le:N" (N or better) · "range:A-B" (A through B)
+ * parseTarget returns the 1-indexed inclusive range, or null if invalid.
  */
+export function parseTarget(target, model) {
+  const T = model.teams.length;
+  let lo, hi;
+  if (target === "playoff") { lo = 1; hi = model.playoffTeams; }
+  else if (target === "bye") { if (!model.byes) return null; lo = 1; hi = model.byes; }
+  else {
+    let mm;
+    if ((mm = /^eq:(\d+)$/.exec(target))) { lo = hi = Number(mm[1]); }
+    else if ((mm = /^le:(\d+)$/.exec(target))) { lo = 1; hi = Number(mm[1]); }
+    else if ((mm = /^range:(\d+)-(\d+)$/.exec(target))) { lo = Number(mm[1]); hi = Number(mm[2]); }
+    else return null;
+  }
+  if (lo < 1 || hi > T || lo > hi) return null;
+  return { lo, hi };
+}
+
+/** Probability that a finishing-place distribution lands in the target range. */
 export function targetProb(dist, target, model) {
   if (!dist) return null;
-  const upTo = (n) => dist.slice(0, n).reduce((a, b) => a + b, 0);
-  if (target === "playoff") return upTo(model.playoffTeams);
-  if (target === "bye") return upTo(model.byes);
-  const [kind, n] = target.split(":");
-  const N = Number(n);
-  if (kind === "eq") return dist[N - 1] || 0;
-  if (kind === "le") return upTo(N);
-  return null;
+  const r = parseTarget(target, model);
+  if (!r) return null;
+  let p = 0;
+  for (let k = r.lo - 1; k < r.hi; k++) p += dist[k] || 0;
+  return p;
 }
 
 export function targetLabel(target, model) {
-
+  const ord = (n) => { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
   if (target === "playoff") return "making the playoffs";
   if (target === "bye") return "a first-round bye";
-  const [kind, n] = target.split(":");
-  if (kind === "eq") return n === "1" ? "the #1 seed" : `exactly the ${n} seed`;
-  if (kind === "le") return `the ${n} seed or better`;
-  return target;
+  const r = parseTarget(target, model);
+  if (!r) return target;
+  if (r.lo === r.hi) return r.lo === 1 ? "the #1 seed" : `exactly the ${ord(r.lo)} seed`;
+  if (r.lo === 1) return `the ${ord(r.hi)} seed or better`;
+  return `a ${ord(r.lo)}–${ord(r.hi)} seed`;
 }
-

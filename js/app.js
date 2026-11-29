@@ -1,5 +1,5 @@
 import { loadLeague } from "./sleeper.js";
-import { buildModel, simulate, targetProb, targetLabel } from "./sim.js";
+import { buildModel, simulate, targetProb, targetLabel, parseTarget } from "./sim.js";
 
 // ---- Defaults (edit these for your league) ----
 const DEFAULT_LEAGUE = "1312546085192867840";
@@ -72,8 +72,17 @@ async function init() {
   $("modelSelect").addEventListener("change", (e) => { state.modelType = e.target.value; rebuild(); });
   $("simsSelect").addEventListener("change", (e) => { state.sims = Number(e.target.value); run(); });
   $("focusCard").addEventListener("change", (e) => {
-    if (e.target.id !== "targetSelect") return;
-    state.target = e.target.value;
+    if (!e.target.closest(".target-pick")) return;
+    const mode = $("targetMode").value;
+    const n1 = $("targetSeed") ? Number($("targetSeed").value) : 1;
+    const n2 = $("targetSeedTo") ? Number($("targetSeedTo").value) : n1;
+    if (mode === "playoff" || mode === "bye") state.target = mode;
+    else if (mode === "range") {
+      // switching into range mode: default to the chosen seed through the playoff cut
+      const from = e.target.id === "targetMode" ? n1 : Math.min(n1, n2);
+      const to = e.target.id === "targetMode" ? Math.max(n1, state.model.playoffTeams) : Math.max(n1, n2);
+      state.target = `range:${from}-${to}`;
+    } else state.target = `${mode}:${n1}`;
     renderFocus(state.model, state.result, state.baseline); // no re-sim needed
     renderOutcomes(state.model, state.result);
     updateUrl();
@@ -265,14 +274,26 @@ function renderFocus(m, r, b) {
   };
 
   const T = m.teams.length;
-  const opt = (v, l) => `<option value="${v}" ${v === target ? "selected" : ""}>${l}</option>`;
-  const targetSelect = `<label class="target-pick">Rooting for
-    <select id="targetSelect">
-      <optgroup label="Milestones">${opt("playoff", "Make the playoffs")}${m.byes ? opt("bye", `First-round bye (top ${m.byes})`) : ""}</optgroup>
-      <optgroup label="Exact seed">${Array.from({ length: T }, (_, k) => opt(`eq:${k + 1}`, k === 0 ? "#1 seed" : `${ord(k + 1)} seed`)).join("")}</optgroup>
-      <optgroup label="Seed or better">${Array.from({ length: T - 2 }, (_, k) => opt(`le:${k + 2}`, `${ord(k + 2)} seed or better`)).join("")}</optgroup>
-    </select></label>`;
-  const isMilestone = target === "playoff" || target === "bye" || target === "eq:1";
+  const R = parseTarget(target, m);
+  const mode = target === "playoff" || target === "bye" ? target
+    : target.startsWith("eq:") ? "eq" : target.startsWith("le:") ? "le" : "range";
+  const opt = (v, l, sel) => `<option value="${v}" ${sel ? "selected" : ""}>${l}</option>`;
+  const seedOpts = (sel, from = 1) => Array.from({ length: T - from + 1 }, (_, k) => k + from)
+    .map((n) => opt(n, `${ord(n)}${n === m.playoffTeams ? " (last playoff spot)" : ""}`, n === sel)).join("");
+  const seedPart = mode === "eq" || mode === "le"
+    ? `<label>Seed<select id="targetSeed">${seedOpts(mode === "eq" ? R.lo : R.hi)}</select></label>`
+    : mode === "range"
+      ? `<label>From<select id="targetSeed">${seedOpts(R.lo)}</select></label><label>To<select id="targetSeedTo">${seedOpts(R.hi, R.lo)}</select></label>`
+      : "";
+  const targetSelect = `<div class="target-pick">
+    <label>Rooting for<select id="targetMode">
+      ${opt("playoff", "Make the playoffs", mode === "playoff")}
+      ${m.byes ? opt("bye", `First-round bye (top ${m.byes})`, mode === "bye") : ""}
+      ${opt("eq", "Exact seed", mode === "eq")}
+      ${opt("le", "Seed or better", mode === "le")}
+      ${opt("range", "Seed range", mode === "range")}
+    </select></label>${seedPart}</div>`;
+  const isMilestone = target === "playoff" || target === "bye" || target === "eq:1" || (R.lo === 1 && R.hi === m.byes);
 
   const stat = (label, value, extra = "") => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div>${extra}</div>`;
   card.innerHTML = `
@@ -316,14 +337,9 @@ function renderOutcomes(m, r) {
   }
 
   const seedOf = (s) => s.teams.indexOf(f) + 1; // 0 = missed the playoffs
-  const N = Number((target.split(":")[1]) || 0);
-  const canFilter = f != null && (target === "playoff" || target === "bye" || N <= P);
-  const hits = (s) => {
-    const k = seedOf(s);
-    if (target === "playoff") return k > 0;
-    if (target === "bye") return k > 0 && k <= m.byes;
-    return target.startsWith("eq:") ? k === N : k > 0 && k <= N;
-  };
+  const TR = parseTarget(target, m);
+  const canFilter = f != null && TR && TR.hi <= P; // seedings only record the top P
+  const hits = (s) => { const k = seedOf(s); return k >= TR.lo && k <= TR.hi; };
   const list = (canFilter ? r.topSeedings.filter(hits) : r.topSeedings).slice(0, 5);
   const tP = canFilter ? targetProb(r.teams[f].dist, target, m) : null;
   const chips = (teamsList, numbered) => teamsList.map((i, k) =>
@@ -346,10 +362,7 @@ function renderOutcomes(m, r) {
 }
 
 function validTarget(t, m) {
-  if (t === "playoff") return true;
-  if (t === "bye") return m.byes > 0;
-  const mm = /^(eq|le):(\d+)$/.exec(t);
-  return !!mm && Number(mm[2]) >= 1 && Number(mm[2]) <= m.teams.length;
+  return parseTarget(t, m) != null;
 }
 
 function currentOrder(m) {
