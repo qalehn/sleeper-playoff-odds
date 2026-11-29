@@ -344,14 +344,30 @@ function renderOutcomes(m, r) {
   const tP = canFilter ? targetProb(r.teams[f].dist, target, m) : null;
   const chips = (teamsList, numbered) => teamsList.map((i, k) =>
     `<span class="chip ${i === f ? "me" : ""}">${numbered ? `<b>${k + 1}</b>` : ""}${esc(m.teams[i].name)}</span>`).join("");
-  parts.push(`<div class="outcome-block"><h3>${canFilter ? `Most likely seedings with ${esc(tLabel)}` : `Most likely top-${P} seedings`}</h3>
-    ${list.length ? `<ol class="seedings">${list.map((s) => `<li><div class="seedline">${chips(s.teams, true)}</div>
-      <div class="muted small">${pct(s.p)} of all sims${tP ? ` · ${pct(s.p / tP)} of your “${esc(tLabel)}” outcomes` : ""}</div></li>`).join("")}</ol>`
-      : `<p class="muted">None of the simulations produced ${esc(tLabel)}.</p>`}
-    <p class="muted small">${r.distinctSeedings.toLocaleString()} different top-${P} orders showed up across ${r.sims.toLocaleString()} sims${r.topSeedings[0] && r.topSeedings[0].p < 0.2 ? ", so even the most likely exact order is a long shot" : ""}. Most likely playoff fields, in any order:</p>
+  // plain-English condition, e.g. "you make the playoffs" / "you finish 4th"
+  const when = (() => {
+    if (target === "playoff") return "you make the playoffs";
+    if (target === "bye") return "you get a bye";
+    if (TR.lo === TR.hi) return `you finish ${ord(TR.lo)}`;
+    if (TR.lo === 1) return `you finish ${ord(TR.hi)} or better`;
+    return `you finish ${ord(TR.lo)}–${ord(TR.hi)}`;
+  })();
+  const yourSpot = (s) => { const k = seedOf(s); return k ? `You're the <b>${ord(k)}</b> seed` : "You miss the playoffs"; };
+  parts.push(`<div class="outcome-block">
+    <h3>${canFilter ? `Most common final top ${P} when ${esc(when)}` : `Most common final top ${P}`}</h3>
+    <p class="muted small explain">Each row is one exact finishing order for seeds 1–${P}${canFilter ? `, taken from only the simulated seasons where ${esc(when)}` : ""}.</p>
+    ${list.length ? `<ol class="seedings">${list.map((s) => `<li>
+      ${f != null ? `<div class="spot">${yourSpot(s)}</div>` : ""}
+      <div class="seedline">${chips(s.teams, true)}</div>
+      <div class="muted small">${tP ? `<b>${pct(s.p / tP)}</b> of the seasons where ${esc(when)} · ` : ""}${pct(s.p)} of all seasons</div></li>`).join("")}</ol>`
+      : `<p class="muted">In no simulated season does ${esc(when.replace(/^you /, "your team "))}.</p>`}
+    ${r.topSeedings[0] && r.topSeedings[0].p < 0.2
+      ? `<p class="muted small">Exact orders are hard to call: ${r.distinctSeedings.toLocaleString()} different ones came up in ${r.sims.toLocaleString()} simulated seasons.</p>` : ""}
+    <h3 class="sub-h">Most common playoff teams, in any order</h3>
+    <p class="muted small explain">Which ${P} teams get in, ignoring seeding. This is much easier to predict than the exact order.</p>
     <ol class="seedings">${r.topFields.slice(0, 3).map((s) => {
       const ordered = [...s.teams].sort((a, b) => r.teams[a].avgSeed - r.teams[b].avgSeed);
-      return `<li><div class="seedline">${chips(ordered, false)}</div><div class="muted small">${pct(s.p)} of sims</div></li>`;
+      return `<li><div class="seedline">${chips(ordered, false)}</div><div class="muted small">${pct(s.p)} of all seasons</div></li>`;
     }).join("")}</ol>
   </div>`);
 

@@ -200,3 +200,6 @@ ol.seedings li { padding: 8px 0; border-top: 1px solid var(--border); }
 .target-pick { flex-direction: row !important; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 .target-pick label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .target-pick #targetSeed, .target-pick #targetSeedTo { min-width: 0; width: auto; }
+.outcome-block .explain { margin: -4px 0 8px; }
+.outcome-block .sub-h { margin-top: 22px; }
+ol.seedings .spot { font-size: 13px; margin-bottom: 4px; }
