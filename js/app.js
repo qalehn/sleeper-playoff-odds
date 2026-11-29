@@ -494,7 +494,8 @@ function currentOrder(m) {
 function heatCell(p, teamName, place, cut) {
   const a = p <= 0 ? 0 : 0.08 + 0.92 * Math.pow(p, 0.6);
   const strong = a > 0.55;
-  const label = p >= 0.005 ? Math.round(p * 100) : p > 0 ? "·" : "";
+  // Never round to a certainty that isn't one: 99.7% shows ">99", 0.3% shows "<1".
+  const label = p === 1 ? "100" : p > 0.99 ? ">99" : p >= 0.01 ? String(Math.round(p * 100)) : p > 0 ? "<1" : "";
   return `<td class="heat ${place === cut ? "cut" : ""}" style="--a:${a.toFixed(3)}" data-tip="${esc(teamName)} finishes ${ord(place)}: ${pct(p)}"><span class="${strong ? "on-strong" : ""}">${label}</span></td>`;
 }
 
