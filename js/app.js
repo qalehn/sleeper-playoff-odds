@@ -205,7 +205,9 @@ function renderFocus(m, r, b) {
   });
   const own = items.filter((x) => x.mine).sort((a, b) => a.week - b.week || (a.kind === "h2h" ? -1 : 1));
   const others = items.filter((x) => !x.mine);
-  const root = others.filter((x) => x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 10);
+  // pick the 10 most impactful results, then list them chronologically (biggest swing first within a week)
+  const root = others.filter((x) => x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 10)
+    .sort((a, b) => a.week - b.week || b.impact - a.impact);
   const quiet = others.length - others.filter((x) => x.impact >= 0.005).length;
 
   const ownLine = (x) => {
