@@ -110,3 +110,39 @@ test("median outcomes and record paths are consistent", () => {
   assert.ok(r.topSeedings[0].p >= r.topSeedings[1].p);
   assert.ok(r.topFields[0].p >= r.topSeedings[0].p);
 });
+
+const liveData = JSON.parse(fs.readFileSync(new URL("./fixture-live.json", import.meta.url)));
+
+test("live week: banked points + projections for starters left", () => {
+  const m = buildModel(liveData);
+  assert.ok(m.live && m.live.week === 12 && m.live.source === "projections");
+  const i4 = m.teams.findIndex((t) => t.rid === 4), i8 = m.teams.findIndex((t) => t.rid === 8);
+  const L4 = m.live.teams[i4], L8 = m.live.teams[i8];
+  assert.ok(Math.abs(L4.base - 94.9) < 0.05);
+  assert.equal(L4.done, 4); assert.equal(L4.left, 3);
+  assert.ok(Math.abs(L4.remMu - 33) < 1e-9);  // 3 starters × 11 half-PPR proj
+  assert.equal(L8.left, 5);
+  // roster 4 (94.9, 3 left) vs roster 8 (18.0, 5 left): roster 4 should be a heavy favorite
+  const r = simulate(m, { sims: 20000, focus: i4 });
+  const g = r.games.find((x) => x.week === 12 && (x.a === i4 || x.b === i4));
+  const p4 = g.a === i4 ? g.pA : 1 - g.pA;
+  assert.ok(p4 > 0.95, `expected >95%, got ${p4}`);
+  // a team can't finish below the points it has banked
+  const med = r.medians.find((x) => x.week === 12 && x.team === i4);
+  assert.ok(med.pTop > 0.9);
+});
+
+test("live week: falls back when schedule/projections are missing", () => {
+  const d = structuredClone(liveData);
+  d.live = { week: 12, schedule: null, projections: null, error: "blocked" };
+  const m = buildModel(d);
+  assert.equal(m.live.source, "fallback");
+  const i4 = m.teams.findIndex((t) => t.rid === 4);
+  assert.equal(m.live.teams[i4].done, 4); // starters with points count as played
+  assert.ok(m.live.teams[i4].remMu > 0);
+});
+
+test("no live data keeps the old behavior", () => {
+  const m = buildModel(data);
+  assert.equal(m.live, null);
+});

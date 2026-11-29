@@ -87,6 +87,12 @@ export function buildModel(data, { halfLife = null } = {}) {
     t.games = h.length;
   });
 
+  // Live week: banked points + projections for starters who haven't played yet
+  let live = null;
+  if (data.live && remaining.length && remaining[0].week === data.live.week) {
+    live = buildLive(data.live, matchupsByWeek[data.live.week] || [], teams, idx, league, leagueMean, pooledSD);
+  }
+
   const playoffTeams = Math.min(s.playoff_teams || 6, teams.length);
   let bracket = 1;
   while (bracket < playoffTeams) bracket *= 2;
@@ -94,9 +100,74 @@ export function buildModel(data, { halfLife = null } = {}) {
   return {
     league, teams, history, remaining, lastScored, regEnd, startWeek,
     playoffTeams, byes: bracket - playoffTeams,
+    live,
     median: s.league_average_match === 1,
     divisions: s.divisions || 0,
     leagueMean, pooledSD,
+  };
+}
+
+/**
+ * Per-team live state for the in-progress week.
+ * Starter status comes from the NFL schedule (complete / in_game / pre_game / bye).
+ * Remaining points: Sleeper projection for players yet to play, half of what's left
+ * of the projection for players mid-game. Variance scales with remaining projected
+ * points, calibrated so a full lineup matches the league's weekly spread.
+ * Without schedule/projection data it falls back to "starter has points = played"
+ * and the team's per-starter average.
+ */
+export function buildLive(liveData, entries, teams, idx, league, leagueMean, pooledSD) {
+  const rec = league.scoring_settings && league.scoring_settings.rec;
+  const key = rec >= 1 ? "pts_ppr" : rec >= 0.5 ? "pts_half_ppr" : "pts_std";
+  const proj = new Map();
+  for (const p of liveData.projections || []) {
+    proj.set(String(p.player_id), {
+      pts: Number(p.stats && p.stats[key]) || 0,
+      team: p.team || (p.player && p.player.team) || null,
+    });
+  }
+  const status = new Map();
+  for (const g of liveData.schedule || []) { status.set(g.home, g.status); status.set(g.away, g.status); }
+  const haveSchedule = status.size > 0;
+  const varPerPoint = (pooledSD * pooledSD) / Math.max(leagueMean, 1);
+  const nflGames = liveData.schedule || [];
+
+  const out = teams.map(() => null);
+  for (const m of entries) {
+    const i = idx.get(m.roster_id);
+    if (i == null) continue;
+    const starters = (m.starters || []).map(String);
+    const sp = m.starters_points || [];
+    const filled = starters.filter((pid) => pid && pid !== "0");
+    const perSlot = teams[i].mu / Math.max(filled.length, 1);
+    let base = 0, remMu = 0, left = 0, playing = 0, done = 0;
+    starters.forEach((pid, k) => {
+      if (!pid || pid === "0") return; // empty slot
+      const cur = Number(sp[k]) || 0;
+      base += cur;
+      const pj = proj.get(pid);
+      const nfl = (pj && pj.team) || (/^[A-Z]{2,3}$/.test(pid) ? pid : null); // team defenses use the team abbr as id
+      let st = null;
+      if (haveSchedule && nfl) st = status.get(nfl) || "bye";
+      let mu;
+      if (st === "complete" || st === "bye") { done++; return; }
+      if (st === "in_game") { playing++; mu = 0.5 * Math.max(0, (pj ? pj.pts : perSlot) - cur); }
+      else if (st === "pre_game") { left++; mu = pj ? pj.pts : perSlot; }
+      else {
+        if (cur !== 0) { done++; return; } // fallback: has points → played
+        left++; mu = pj ? pj.pts : perSlot;
+      }
+      remMu += mu;
+    });
+    out[i] = { base, remMu, remSd: Math.sqrt(varPerPoint * remMu), left, playing, done, starters: filled.length };
+  }
+  return {
+    week: liveData.week,
+    teams: out,
+    source: haveSchedule && proj.size ? "projections" : "fallback",
+    nflDone: nflGames.filter((g) => g.status === "complete").length,
+    nflTotal: nflGames.length,
+    error: liveData.error || null,
   };
 }
 
@@ -175,7 +246,13 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
     let g = 0, focusGain = 0;
     for (let wi = 0; wi < W; wi++) {
       const wk = remaining[wi];
-      for (const i of wk.teams) score[i] = Math.max(0, teams[i].mu + teams[i].sd * normal());
+      const lv = model.live && model.live.week === wk.week ? model.live.teams : null;
+      for (const i of wk.teams) {
+        const L = lv && lv[i];
+        score[i] = L
+          ? L.base + Math.max(0, L.remMu + L.remSd * normal())
+          : Math.max(0, teams[i].mu + teams[i].sd * normal());
+      }
       for (const gm of wk.games) {
         const lock = locks[gm.key];
         if (lock != null) {

@@ -26,7 +26,7 @@ const state = {
 };
 
 const pct = (p, digits = 1) => {
-  if (p == null) return "—";
+  if (p == null) return `<span class="muted" data-tip="Didn't happen in any simulation">n/a</span>`;
   if (p === 0) return "0%";
   if (p === 1) return "100%";
   if (p < 0.001) return "<0.1%";
@@ -78,6 +78,7 @@ async function init() {
     renderOutcomes(state.model, state.result);
     updateUrl();
   });
+  $("refreshBtn").addEventListener("click", () => load({ refresh: true }));
   $("resetLocks").addEventListener("click", () => { state.locks = {}; run(); });
   $("schedule").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-game]");
@@ -90,9 +91,9 @@ async function init() {
   load();
 }
 
-async function load() {
+async function load({ refresh = false } = {}) {
   showError(null);
-  setStatus("Loading from Sleeper…");
+  setStatus(refresh ? "Refreshing live scores…" : "Loading from Sleeper…");
   try {
     state.data = await loadLeague(state.leagueId);
   } catch (err) {
@@ -100,7 +101,19 @@ async function load() {
     $("title").textContent = "Couldn't load league";
     return showError(err.message || String(err));
   }
-  rebuild(true);
+  state.loadedAt = new Date();
+  rebuild(!refresh);
+  scheduleAutoRefresh();
+}
+
+let refreshTimer = null;
+function scheduleAutoRefresh() {
+  clearTimeout(refreshTimer);
+  if (!state.data || !state.data.live) return;
+  refreshTimer = setTimeout(() => {
+    if (document.visibilityState === "visible") load({ refresh: true });
+    else scheduleAutoRefresh();
+  }, 5 * 60 * 1000);
 }
 
 function rebuild(pickFocus = false) {
@@ -148,15 +161,30 @@ function renderHeader() {
     left ? `${left} regular-season week${left > 1 ? "s" : ""} left (Wk ${m.lastScored + 1}–${m.regEnd})` : "regular season complete",
   ];
   $("subtitle").textContent = parts.join(" · ");
+  renderLiveBanner(m);
   document.title = `Playoff Odds · ${l.name}`;
   $("methodText").innerHTML =
     `Every remaining week is simulated ${state.sims.toLocaleString()} times. Each team's weekly score is drawn from a normal distribution ` +
     `based on its ${state.modelType === "recent" ? "recency-weighted (3-week half-life)" : "season"} scoring average and spread through Week ${m.lastScored}, ` +
     `shrunk toward the league norm (${m.leagueMean.toFixed(1)} ± ${m.pooledSD.toFixed(1)} pts) so small samples don't overreact. ` +
+    (m.live ? `For the live Week ${m.live.week}, points already scored are locked in and only starters who haven't finished are simulated, using Sleeper's player projections. Those projections may not match your league's exact scoring. ` : "") +
     (m.median ? "Each week the higher scorer wins the head-to-head and the top half of scorers also bank a median win. " : "") +
     `Seeds are ordered by wins, then total points for${m.divisions ? ", with division winners seeded first" : ""}. ` +
     `“100%” and “0%” mean it happened in every simulation, not that it's mathematically clinched. ` +
     `The model doesn't know about injuries, byes, or trades, so treat it as a baseline.`;
+}
+
+function renderLiveBanner(m) {
+  const el = $("liveBanner");
+  const L = m.live;
+  if (!L) { el.hidden = true; return; }
+  el.hidden = false;
+  const time = state.loadedAt ? state.loadedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  const how = L.source === "projections"
+    ? `${L.nflDone} of ${L.nflTotal} NFL games are final. Points already scored are locked in, and starters still to play are simulated from Sleeper's projections.`
+    : `Couldn't load the NFL schedule or projections${L.error ? ` (${esc(L.error)})` : ""}, so starters with points count as played and the rest use each team's per-starter average.`;
+  el.innerHTML = `<span class="live-dot" aria-hidden="true"></span><div><b>Week ${L.week} is live.</b> ${how}
+    <span class="muted">Updated ${time}${state.data && state.data.live ? " · refreshes every 5 min" : ""}.</span></div>`;
 }
 
 function render() {
@@ -189,18 +217,20 @@ function renderFocus(m, r, b) {
   for (const g of r.games) {
     if (g.locked != null) continue;
     const pa = tProb(g.focusDistIfA), pb = tProb(g.focusDistIfB);
-    if (pa == null || pb == null) continue;
-    items.push({ kind: "h2h", week: g.week, g, pa, pb, pA: g.pA, mine: g.a === f || g.b === f });
+    const mine = g.a === f || g.b === f;
+    if ((pa == null || pb == null) && !mine) continue; // one side never happens → no rooting value
+    items.push({ kind: "h2h", week: g.week, g, pa, pb, pA: g.pA, mine });
   }
   for (const md of r.medians || []) {
     const pa = tProb(md.focusDistIfTop), pb = tProb(md.focusDistIfBottom);
-    if (pa == null || pb == null) continue;
-    items.push({ kind: "med", week: md.week, md, pa, pb, pA: md.pTop, mine: md.team === f });
+    const mine = md.team === f;
+    if ((pa == null || pb == null) && !mine) continue;
+    items.push({ kind: "med", week: md.week, md, pa, pb, pA: md.pTop, mine });
   }
   items.forEach((x) => {
-    x.aBetter = x.pa >= x.pb;
+    x.aBetter = (x.pa ?? -1) >= (x.pb ?? -1);
     x.hi = Math.max(x.pa, x.pb); x.lo = Math.min(x.pa, x.pb);
-    x.impact = x.hi - x.lo;
+    x.impact = x.pa == null || x.pb == null ? 0 : x.hi - x.lo;
     x.pBetter = x.aBetter ? x.pA : 1 - x.pA; // how likely the outcome you're rooting for is
   });
   const own = items.filter((x) => x.mine).sort((a, b) => a.week - b.week || (a.kind === "h2h" ? -1 : 1));
@@ -216,7 +246,9 @@ function renderFocus(m, r, b) {
       const pWin = g.a === f ? g.pA : 1 - g.pA;
       const ifW = g.a === f ? x.pa : x.pb, ifL = g.a === f ? x.pb : x.pa;
       const flip = ifL > ifW + 0.005 ? ` <span class="delta down">a loss helps here</span>` : "";
-      return `<li><span class="wk">Wk ${g.week}</span><span class="tag">H2H</span> vs ${esc(m.teams[opp].name)} <span class="muted">(${pct(pWin, 0)} to win)</span>
+      const L = m.live && m.live.week === g.week ? m.live.teams : null;
+      const liveScore = L && L[f] && L[opp] ? ` <span class="tag live">Live ${L[f].base.toFixed(1)}–${L[opp].base.toFixed(1)}</span>` : "";
+      return `<li><span class="wk">Wk ${g.week}</span><span class="tag">H2H</span> vs ${esc(m.teams[opp].name)}${liveScore} <span class="muted">(${pct(pWin, 0)} to win)</span>
         <span class="split">Win → <b>${pct(ifW)}</b> · Lose → <b>${pct(ifL)}</b>${flip}</span></li>`;
     }
     const flip = x.pb > x.pa + 0.005 ? ` <span class="delta down">missing it helps here</span>` : "";
@@ -367,15 +399,18 @@ function renderSchedule(m, r) {
   const byWeek = new Map();
   r.games.forEach((g) => { if (!byWeek.has(g.week)) byWeek.set(g.week, []); byWeek.get(g.week).push(g); });
   $("schedule").innerHTML = [...byWeek.entries()].map(([w, games]) => `
-    <div class="week"><h3>Week ${w}</h3>
+    <div class="week"><h3>Week ${w}${m.live && m.live.week === w ? ` <span class="tag live">Live</span>` : ""}</h3>
       ${games.map((g) => {
         const side = (i, p) => {
           const t = m.teams[i];
           const locked = g.locked === i, lost = g.locked != null && g.locked !== i;
+          const L = m.live && m.live.week === g.week && m.live.teams[i];
+          const toGo = L ? L.left + L.playing : 0;
+          const liveBit = L ? `<span class="live-pts" data-tip="${L.base.toFixed(2)} pts so far · ${L.left} starter${L.left === 1 ? "" : "s"} yet to play${L.playing ? `, ${L.playing} playing now` : ""} · projected ${(L.base + L.remMu).toFixed(1)}">${L.base.toFixed(1)}<small>${toGo ? `${toGo} to go` : "done"}</small></span>` : "";
           return `<button class="side ${locked ? "locked" : ""} ${lost ? "lost" : ""} ${i === state.focus ? "me" : ""}"
             data-game="${g.key}" data-team="${i}" aria-pressed="${locked}"
             data-tip="${locked ? "Locked win — tap to clear" : `Lock a ${esc(t.name)} win`}">
-            ${avatar(t, "sm")}<span class="tname">${esc(t.name)}</span><span class="wp">${locked ? "W ✓" : pct(p, 0)}</span></button>`;
+            ${avatar(t, "sm")}<span class="tname">${esc(t.name)}</span>${liveBit}<span class="wp">${locked ? "W ✓" : pct(p, 0)}</span></button>`;
         };
         return `<div class="game">
           ${side(g.a, g.pA)}
