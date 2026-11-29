@@ -11,15 +11,35 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
 
-const params = new URLSearchParams(location.search);
+// Everything below is per league: the URL always carries ?league=<id>, and the
+// team / target / model you pick are remembered per league ID on this device.
+const prefsKey = (id) => `prefs:${id}`;
+function readPrefs(id) {
+  try {
+    const p = JSON.parse(store.get(prefsKey(id)) || "null");
+    if (p) return p;
+  } catch {}
+  const legacyTeam = store.get(`focus:${id}`); // from earlier versions
+  return legacyTeam ? { team: Number(legacyTeam) } : {};
+}
+function savePrefs() {
+  if (!state.model || state.viewingLink) return; // don't let someone's shared link overwrite your settings
+  store.set(prefsKey(state.leagueId), JSON.stringify({
+    team: state.focus != null ? state.model.teams[state.focus].rid : null,
+    target: state.target,
+    model: state.modelType,
+  }));
+}
+
 const state = {
-  leagueId: params.get("league") || store.get("leagueId") || DEFAULT_LEAGUE,
+  leagueId: DEFAULT_LEAGUE,
   data: null,
   model: null,
   focus: null, // team index
+  wantTeam: undefined, // roster_id to select once the league loads (null = none, undefined = auto)
   locks: {},
-  modelType: params.get("model") || "season",
-  target: params.get("target") || "playoff", // playoff | bye | eq:N | le:N
+  modelType: "season",
+  target: "playoff", // playoff | bye | eq:N | le:N | range:A-B
   sims: 25000,
   result: null,
   expanded: new Set(), // rooting-guide rows with their explanation open
@@ -43,31 +63,64 @@ const avatar = (t, size = "") =>
     : `<span class="av ${size} av-blank">${esc(t.name.slice(0, 1))}</span>`;
 const record = (t) => `${t.wins}-${t.losses}${t.ties ? "-" + t.ties : ""}`;
 
+// Switch to a league. Settings come from the URL when it names this league
+// (shared links, back/forward), otherwise from what you last used for it.
+function openLeague(id, { fromUrl = false, push = false } = {}) {
+  const url = new URLSearchParams(location.search);
+  const prefs = readPrefs(id);
+  const useUrl = fromUrl && url.get("league") === id;
+  state.leagueId = id;
+  state.locks = {};
+  state.expanded = new Set();
+  state.data = state.model = state.result = state.baseline = null;
+  state.focus = null;
+  // A link that carries settings (team/target/model) is a complete snapshot of what
+  // the sender saw: anything it leaves out means the default, not this device's prefs.
+  const snapshot = useUrl && ["team", "target", "model"].some((k) => url.has(k));
+  state.viewingLink = snapshot; // cleared as soon as you change something yourself
+  if (snapshot) {
+    state.wantTeam = url.has("team") ? Number(url.get("team")) : null;
+    state.target = url.get("target") || "playoff";
+    state.modelType = url.get("model") || "season";
+  } else {
+    state.wantTeam = prefs.team !== undefined ? prefs.team : undefined;
+    state.target = prefs.target || "playoff";
+    state.modelType = prefs.model || "season";
+  }
+  $("leagueInput").value = id;
+  $("modelSelect").value = state.modelType;
+  if (push) history.pushState(null, "", `?league=${id}`);
+  load();
+}
+
 function updateUrl() {
   const p = new URLSearchParams();
-  if (state.leagueId !== DEFAULT_LEAGUE) p.set("league", state.leagueId);
+  p.set("league", state.leagueId);
   if (state.focus != null) p.set("team", state.model.teams[state.focus].rid);
   if (state.modelType !== "season") p.set("model", state.modelType);
   if (state.target !== "playoff") p.set("target", state.target);
-  const q = p.toString();
-  history.replaceState(null, "", q ? "?" + q : location.pathname);
+  history.replaceState(null, "", "?" + p.toString());
+  savePrefs();
 }
 
 async function init() {
-  $("leagueInput").value = state.leagueId;
-  $("modelSelect").value = state.modelType;
   $("leagueForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const id = $("leagueInput").value.trim().match(/\d{6,}/);
     if (!id) return showError("Paste a Sleeper league ID or league URL.");
-    state.leagueId = id[0];
-    state.locks = {};
-    store.set("leagueId", state.leagueId);
-    load();
+    if (id[0] === state.leagueId) return load();
+    openLeague(id[0], { push: true });
   });
+  window.addEventListener("popstate", () => {
+    const id = new URLSearchParams(location.search).get("league") || DEFAULT_LEAGUE;
+    openLeague(id, { fromUrl: true });
+  });
+  // any change you make yourself becomes your saved setting for this league
+  for (const ev of ["change"]) document.querySelector(".viz-root").addEventListener(ev, (e) => {
+    if (e.target.closest("#focusSelect, #modelSelect, .target-pick")) state.viewingLink = false;
+  }, true);
   $("focusSelect").addEventListener("change", (e) => {
     state.focus = e.target.value === "" ? null : Number(e.target.value);
-    if (state.focus != null) store.set(`focus:${state.leagueId}`, state.model.teams[state.focus].rid);
     run();
   });
   $("modelSelect").addEventListener("change", (e) => { state.modelType = e.target.value; rebuild(); });
@@ -108,19 +161,26 @@ async function init() {
     run();
   });
   setupTooltips();
-  load();
+  const urlLeague = new URLSearchParams(location.search).get("league");
+  openLeague(urlLeague && /^\d{6,}$/.test(urlLeague) ? urlLeague : DEFAULT_LEAGUE, { fromUrl: true });
 }
 
+let loadSeq = 0;
 async function load({ refresh = false } = {}) {
+  const seq = ++loadSeq, leagueId = state.leagueId;
   showError(null);
   setStatus(refresh ? "Refreshing live scores…" : "Loading from Sleeper…");
+  let data;
   try {
-    state.data = await loadLeague(state.leagueId);
+    data = await loadLeague(leagueId);
   } catch (err) {
+    if (seq !== loadSeq) return; // a newer load (e.g. another league) took over
     setStatus("");
     $("title").textContent = "Couldn't load league";
     return showError(err.message || String(err));
   }
+  if (seq !== loadSeq || leagueId !== state.leagueId) return; // stale response
+  state.data = data;
   state.loadedAt = new Date();
   rebuild(!refresh);
   scheduleAutoRefresh();
@@ -140,9 +200,9 @@ function rebuild(pickFocus = false) {
   state.model = buildModel(state.data, { halfLife: state.modelType === "recent" ? 3 : null });
   const teams = state.model.teams;
   if (pickFocus) {
-    const wantRid = Number(params.get("team") || store.get(`focus:${state.leagueId}`)) || null;
-    let f = teams.findIndex((t) => t.rid === wantRid);
-    if (f < 0) f = teams.findIndex((t) => t.owner.toLowerCase() === DEFAULT_USERNAME.toLowerCase());
+    let f = state.wantTeam != null ? teams.findIndex((t) => t.rid === state.wantTeam) : -1;
+    // nothing chosen yet for this league: pre-select your own team if you're in it
+    if (f < 0 && state.wantTeam === undefined) f = teams.findIndex((t) => t.owner.toLowerCase() === DEFAULT_USERNAME.toLowerCase());
     state.focus = f >= 0 ? f : null;
     const sel = $("focusSelect");
     sel.innerHTML = `<option value="">— none —</option>` +

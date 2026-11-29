@@ -12,7 +12,7 @@ Monte Carlo playoff and seed odds for a Sleeper fantasy football league. It's a 
 - **Most likely outcomes**: your remaining-record paths (with target odds for each), the most common seedings that hit your target, and the most likely playoff fields
 - **What-ifs**: tap a team on the schedule to lock in a win, and the odds re-run instantly
 - Season-average or recent-form scoring model, with 10k to 50k sims
-- Any league works: `?league=<id>`, plus `&team=<roster_id>` to pick the team
+- Any league works, and every link is league-specific: `?league=<id>&team=<roster_id>&target=…`. Your team, target and model are remembered **per league** on your device. A shared link shows exactly what the sender saw without overwriting your own settings.
 
 ## Deploy
 1. Push this folder to a new GitHub repo (e.g. `sleeper-playoff-odds`).
