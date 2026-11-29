@@ -160,3 +160,10 @@ td.heat:hover > span { outline: 2px solid var(--text-primary); outline-offset: -
   input { width: 100%; }
   .league-form, .league-form .row { width: 100%; }
 }
+
+/* Target picker */
+.target-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; margin-top: 18px; }
+.target-pick { display: flex; flex-direction: column; justify-content: center; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.target-pick select { color: var(--text-primary); min-width: 220px; font-size: 15px; font-weight: 600; }
+.target-stat { min-width: 220px; border: 1px solid var(--accent); }
+.small { font-size: 12px; margin: 8px 0 0; }

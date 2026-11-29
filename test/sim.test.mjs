@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { buildModel, simulate, rankTeams } from "../js/sim.js";
+import { buildModel, simulate, rankTeams, targetProb } from "../js/sim.js";
 
 const data = JSON.parse(fs.readFileSync(new URL("./fixture.json", import.meta.url)));
 
@@ -63,4 +63,24 @@ test("completed season has no remaining games", () => {
   assert.equal(m.remaining.length, 0);
   const r = simulate(m, { sims: 10 });
   r.teams.forEach((t) => assert.ok(t.playoff === 0 || t.playoff === 1));
+});
+
+test("seed targets: conditional distributions are consistent", () => {
+  const m = buildModel(data);
+  const me = m.teams.findIndex((t) => t.rid === 4);
+  const r = simulate(m, { sims: 20000, focus: me });
+  const mine = r.teams[me];
+  assert.equal(targetProb(mine.dist, "playoff", m), mine.playoff);
+  assert.equal(targetProb(mine.dist, "eq:1", m), mine.top);
+  assert.ok(Math.abs(targetProb(mine.dist, "le:2", m) - mine.bye) < 1e-12);
+  for (const g of r.games) {
+    // each conditional dist sums to 1, and mixing them by P(outcome) recovers the overall odds
+    const pA = g.pA;
+    for (const d of [g.focusDistIfA, g.focusDistIfB]) if (d) assert.ok(Math.abs(d.reduce((a, b) => a + b, 0) - 1) < 1e-9);
+    if (g.focusDistIfA && g.focusDistIfB) {
+      const mixed = pA * targetProb(g.focusDistIfA, "eq:4", m) + (1 - pA) * targetProb(g.focusDistIfB, "eq:4", m);
+      assert.ok(Math.abs(mixed - mine.dist[3]) < 1e-9);
+      assert.ok(Math.abs(targetProb(g.focusDistIfA, "playoff", m) - g.focusIfA) < 1e-9);
+    }
+  }
 });

@@ -1,5 +1,5 @@
 import { loadLeague } from "./sleeper.js";
-import { buildModel, simulate } from "./sim.js";
+import { buildModel, simulate, targetProb, targetLabel } from "./sim.js";
 
 // ---- Defaults (edit these for your league) ----
 const DEFAULT_LEAGUE = "1312546085192867840";
@@ -19,6 +19,7 @@ const state = {
   focus: null, // team index
   locks: {},
   modelType: params.get("model") || "season",
+  target: params.get("target") || "playoff", // playoff | bye | eq:N | le:N
   sims: 25000,
   result: null,
   baseline: null,
@@ -46,6 +47,7 @@ function updateUrl() {
   if (state.leagueId !== DEFAULT_LEAGUE) p.set("league", state.leagueId);
   if (state.focus != null) p.set("team", state.model.teams[state.focus].rid);
   if (state.modelType !== "season") p.set("model", state.modelType);
+  if (state.target !== "playoff") p.set("target", state.target);
   const q = p.toString();
   history.replaceState(null, "", q ? "?" + q : location.pathname);
 }
@@ -69,6 +71,12 @@ async function init() {
   });
   $("modelSelect").addEventListener("change", (e) => { state.modelType = e.target.value; rebuild(); });
   $("simsSelect").addEventListener("change", (e) => { state.sims = Number(e.target.value); run(); });
+  $("focusCard").addEventListener("change", (e) => {
+    if (e.target.id !== "targetSelect") return;
+    state.target = e.target.value;
+    renderFocus(state.model, state.result, state.baseline); // no re-sim needed
+    updateUrl();
+  });
   $("resetLocks").addEventListener("click", () => { state.locks = {}; run(); });
   $("schedule").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-game]");
@@ -108,6 +116,7 @@ function rebuild(pickFocus = false) {
         .map((i) => `<option value="${i}">${esc(teams[i].name)}</option>`).join("");
   }
   $("focusSelect").value = state.focus == null ? "" : String(state.focus);
+  if (!validTarget(state.target, state.model)) state.target = "playoff";
   renderHeader();
   run();
 }
@@ -166,14 +175,34 @@ function renderFocus(m, r, b) {
   const delta = (k) => (br && Math.abs(tr[k] - br[k]) >= 0.0005 ? `<span class="delta ${tr[k] >= br[k] ? "up" : "down"}">${pts(tr[k] - br[k])} with what-ifs</span>` : "");
   const curRank = currentOrder(m).indexOf(state.focus) + 1;
 
+  const target = state.target;
+  const tLabel = targetLabel(target, m);
+  const tProb = (dist) => targetProb(dist, target, m);
+  const tNow = tProb(tr.dist), tBase = br ? tProb(br.dist) : null;
+  const tDelta = tBase != null && Math.abs(tNow - tBase) >= 0.0005
+    ? `<span class="delta ${tNow >= tBase ? "up" : "down"}">${pts(tNow - tBase)} with what-ifs</span>` : "";
+
   const games = r.games.map((g) => {
-    if (g.locked != null || g.focusIfA == null || g.focusIfB == null) return null;
+    if (g.locked != null) return null;
+    const pa = tProb(g.focusDistIfA), pb = tProb(g.focusDistIfB);
+    if (pa == null || pb == null) return null;
     const mine = g.a === state.focus || g.b === state.focus;
-    const better = g.focusIfA >= g.focusIfB ? g.a : g.b;
-    return { g, mine, better, worse: better === g.a ? g.b : g.a, hi: Math.max(g.focusIfA, g.focusIfB), lo: Math.min(g.focusIfA, g.focusIfB), impact: Math.abs(g.focusIfA - g.focusIfB) };
+    const better = pa >= pb ? g.a : g.b;
+    return { g, mine, pa, pb, better, worse: better === g.a ? g.b : g.a, hi: Math.max(pa, pb), lo: Math.min(pa, pb), impact: Math.abs(pa - pb) };
   }).filter(Boolean);
   const own = games.filter((x) => x.mine).sort((a, b) => a.g.week - b.g.week);
-  const root = games.filter((x) => !x.mine && x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 6);
+  const root = games.filter((x) => !x.mine && x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 8);
+  const quiet = games.filter((x) => !x.mine && x.impact < 0.005).length;
+
+  const T = m.teams.length;
+  const opt = (v, l) => `<option value="${v}" ${v === target ? "selected" : ""}>${l}</option>`;
+  const targetSelect = `<label class="target-pick">Rooting for
+    <select id="targetSelect">
+      <optgroup label="Milestones">${opt("playoff", "Make the playoffs")}${m.byes ? opt("bye", `First-round bye (top ${m.byes})`) : ""}</optgroup>
+      <optgroup label="Exact seed">${Array.from({ length: T }, (_, k) => opt(`eq:${k + 1}`, k === 0 ? "#1 seed" : `${ord(k + 1)} seed`)).join("")}</optgroup>
+      <optgroup label="Seed or better">${Array.from({ length: T - 2 }, (_, k) => opt(`le:${k + 2}`, `${ord(k + 2)} seed or better`)).join("")}</optgroup>
+    </select></label>`;
+  const isMilestone = target === "playoff" || target === "bye" || target === "eq:1";
 
   const stat = (label, value, extra = "") => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div>${extra}</div>`;
   card.innerHTML = `
@@ -186,18 +215,32 @@ function renderFocus(m, r, b) {
       ${stat("Avg finish", tr.avgSeed.toFixed(1))}
       ${stat("Projected wins", tr.projWins.toFixed(1))}
     </div>
+    <div class="target-row">${targetSelect}
+      ${isMilestone ? "" : `<div class="stat target-stat"><div class="stat-label">Chance of ${esc(tLabel)}</div><div class="stat-value">${pct(tNow)}</div>${tDelta}</div>`}
+    </div>
     ${own.length ? `<div class="guide"><h3>Your games</h3><ul>${own.map((x) => {
       const opp = x.g.a === state.focus ? x.g.b : x.g.a;
       const pWin = x.g.a === state.focus ? x.g.pA : 1 - x.g.pA;
-      const ifW = x.g.a === state.focus ? x.g.focusIfA : x.g.focusIfB;
-      const ifL = x.g.a === state.focus ? x.g.focusIfB : x.g.focusIfA;
+      const ifW = x.g.a === state.focus ? x.pa : x.pb;
+      const ifL = x.g.a === state.focus ? x.pb : x.pa;
+      const flip = ifL > ifW + 0.005 ? ` <span class="delta down">a loss helps here</span>` : "";
       return `<li><span class="wk">Wk ${x.g.week}</span> vs ${esc(m.teams[opp].name)} <span class="muted">(${pct(pWin, 0)} to win)</span>
-        <span class="split">Win → <b>${pct(ifW)}</b> · Lose → <b>${pct(ifL)}</b></span></li>`;
+        <span class="split">Win → <b>${pct(ifW)}</b> · Lose → <b>${pct(ifL)}</b>${flip}</span></li>`;
     }).join("")}</ul></div>` : ""}
-    ${root.length ? `<div class="guide"><h3>Rooting guide</h3><ul>${root.map((x) =>
+    <div class="guide"><h3>Rooting guide · ${esc(tLabel)}</h3>${root.length ? `<ul>${root.map((x) =>
       `<li><span class="wk">Wk ${x.g.week}</span> Root for <b>${esc(m.teams[x.better].name)}</b> over ${esc(m.teams[x.worse].name)}
-        <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span></li>`).join("")}</ul></div>` : ""}
+        <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span></li>`).join("")}</ul>` : `<p class="muted">No other game moves your odds of ${esc(tLabel)} by more than half a point.</p>`}
+      ${root.length && quiet ? `<p class="muted small">${quiet} other game${quiet > 1 ? "s" : ""} barely matter (under 0.5 pp).</p>` : ""}
+      <p class="muted small">Odds shown are your chance of ${esc(tLabel)} if each side wins. Lock results on the schedule below to see a full scenario.</p>
+    </div>
   `;
+}
+
+function validTarget(t, m) {
+  if (t === "playoff") return true;
+  if (t === "bye") return m.byes > 0;
+  const mm = /^(eq|le):(\d+)$/.exec(t);
+  return !!mm && Number(mm[2]) >= 1 && Number(mm[2]) <= m.teams.length;
 }
 
 function currentOrder(m) {

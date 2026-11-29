@@ -147,6 +147,8 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
   const aWins = new Float64Array(G);
   const condN = Array.from({ length: G }, () => [0, 0]);
   const condP = Array.from({ length: G }, () => [0, 0]);
+  // condPlace[g][outcome][place] = sims where game g went that way AND focus finished in that place
+  const condPlace = Array.from({ length: G }, () => [new Float64Array(T), new Float64Array(T)]);
   const gameOutcome = new Int8Array(G);
 
   const baseWins = teams.map((t) => t.wins + 0.5 * t.ties);
@@ -177,14 +179,18 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
       for (const i of wk.teams) pf[i] += score[i];
     }
     const order = rankTeams(wins, pf, teams, divisions);
-    let focusIn = 0;
+    let focusPlace = -1;
     for (let p = 0; p < T; p++) {
       place[order[p]][p] += 1;
-      if (order[p] === focus && p < playoffTeams) focusIn = 1;
+      if (order[p] === focus) focusPlace = p;
     }
     for (let i = 0; i < T; i++) winSum[i] += wins[i];
     if (focus != null) {
-      for (let k = 0; k < G; k++) { condN[k][gameOutcome[k]] += 1; condP[k][gameOutcome[k]] += focusIn; }
+      const focusIn = focusPlace < playoffTeams ? 1 : 0;
+      for (let k = 0; k < G; k++) {
+        const o = gameOutcome[k];
+        condN[k][o] += 1; condP[k][o] += focusIn; condPlace[k][o][focusPlace] += 1;
+      }
     }
   }
 
@@ -208,7 +214,37 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
     locked: locks[gm.key] != null ? locks[gm.key] : null,
     focusIfA: condN[k][0] ? condP[k][0] / condN[k][0] : null,
     focusIfB: condN[k][1] ? condP[k][1] / condN[k][1] : null,
+    // focus team's finishing-place distribution given each outcome (null if outcome never happened)
+    focusDistIfA: condN[k][0] ? Array.from(condPlace[k][0], (c) => c / condN[k][0]) : null,
+    focusDistIfB: condN[k][1] ? Array.from(condPlace[k][1], (c) => c / condN[k][1]) : null,
   }));
 
   return { teams: teamResults, games: gameResults, sims };
 }
+
+/**
+ * Probability that a finishing-place distribution hits a target.
+ * target: "playoff" | "bye" | "eq:N" (exactly seed N) | "le:N" (seed N or better)
+ */
+export function targetProb(dist, target, model) {
+  if (!dist) return null;
+  const upTo = (n) => dist.slice(0, n).reduce((a, b) => a + b, 0);
+  if (target === "playoff") return upTo(model.playoffTeams);
+  if (target === "bye") return upTo(model.byes);
+  const [kind, n] = target.split(":");
+  const N = Number(n);
+  if (kind === "eq") return dist[N - 1] || 0;
+  if (kind === "le") return upTo(N);
+  return null;
+}
+
+export function targetLabel(target, model) {
+
+  if (target === "playoff") return "making the playoffs";
+  if (target === "bye") return "a first-round bye";
+  const [kind, n] = target.split(":");
+  if (kind === "eq") return n === "1" ? "the #1 seed" : `exactly the ${n} seed`;
+  if (kind === "le") return `the ${n} seed or better`;
+  return target;
+}
+
