@@ -151,14 +151,30 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
   const condPlace = Array.from({ length: G }, () => [new Float64Array(T), new Float64Array(T)]);
   const gameOutcome = new Int8Array(G);
 
+  // Median games: per remaining week, did each team finish in the top half?
+  const W = remaining.length;
+  const medOutcome = Array.from({ length: W }, () => new Int8Array(T)); // 1 = top half, 0 = bottom, -1 = not playing
+  const medTop = Array.from({ length: W }, () => new Float64Array(T));
+  const medN = Array.from({ length: W }, () => Array.from({ length: T }, () => [0, 0]));
+  const medPlace = Array.from({ length: W }, () => Array.from({ length: T }, () => [new Float64Array(T), new Float64Array(T)]));
+
+  // Focus team's remaining record (H2H + median wins gained) and where it finished
+  const maxGain = W * (median ? 2 : 1);
+  const gainPlace = Array.from({ length: maxGain + 1 }, () => new Float64Array(T));
+  const gainN = new Float64Array(maxGain + 1);
+
+  // Most common playoff seedings (ordered) and playoff fields (unordered)
+  const seedings = new Map(), fields = new Map();
+
   const baseWins = teams.map((t) => t.wins + 0.5 * t.ties);
   const basePF = teams.map((t) => t.pf);
   const wins = new Float64Array(T), pf = new Float64Array(T), score = new Float64Array(T);
 
   for (let n = 0; n < sims; n++) {
     for (let i = 0; i < T; i++) { wins[i] = baseWins[i]; pf[i] = basePF[i]; }
-    let g = 0;
-    for (const wk of remaining) {
+    let g = 0, focusGain = 0;
+    for (let wi = 0; wi < W; wi++) {
+      const wk = remaining[wi];
       for (const i of wk.teams) score[i] = Math.max(0, teams[i].mu + teams[i].sd * normal());
       for (const gm of wk.games) {
         const lock = locks[gm.key];
@@ -168,13 +184,18 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
         }
         const aw = score[gm.a] > score[gm.b];
         if (aw) { wins[gm.a] += 1; aWins[g] += 1; } else { wins[gm.b] += 1; }
+        if ((aw ? gm.a : gm.b) === focus) focusGain += 1;
         gameOutcome[g] = aw ? 0 : 1;
         g++;
       }
       if (median && wk.teams.length > 1) {
         const sorted = [...wk.teams].sort((x, y) => score[y] - score[x]);
         const half = Math.floor(sorted.length / 2);
-        for (let k = 0; k < half; k++) wins[sorted[k]] += 1;
+        const mo = medOutcome[wi];
+        mo.fill(-1);
+        for (let k = 0; k < sorted.length; k++) mo[sorted[k]] = k < half ? 1 : 0;
+        for (let k = 0; k < half; k++) { wins[sorted[k]] += 1; medTop[wi][sorted[k]] += 1; }
+        if (focus != null && mo[focus] === 1) focusGain += 1;
       }
       for (const i of wk.teams) pf[i] += score[i];
     }
@@ -191,7 +212,22 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
         const o = gameOutcome[k];
         condN[k][o] += 1; condP[k][o] += focusIn; condPlace[k][o][focusPlace] += 1;
       }
+      if (median) {
+        for (let wi = 0; wi < W; wi++) {
+          const mo = medOutcome[wi];
+          for (let i = 0; i < T; i++) {
+            const o = mo[i];
+            if (o < 0) continue;
+            medN[wi][i][o] += 1; medPlace[wi][i][o][focusPlace] += 1;
+          }
+        }
+      }
+      gainN[focusGain] += 1; gainPlace[focusGain][focusPlace] += 1;
     }
+    const sKey = order.slice(0, playoffTeams).join(",");
+    seedings.set(sKey, (seedings.get(sKey) || 0) + 1);
+    const fKey = order.slice(0, playoffTeams).sort((x, y) => x - y).join(",");
+    fields.set(fKey, (fields.get(fKey) || 0) + 1);
   }
 
   const teamResults = teams.map((t, i) => {
@@ -219,7 +255,28 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
     focusDistIfB: condN[k][1] ? Array.from(condPlace[k][1], (c) => c / condN[k][1]) : null,
   }));
 
-  return { teams: teamResults, games: gameResults, sims };
+  const norm = (arr, n) => (n ? Array.from(arr, (c) => c / n) : null);
+  const medianResults = median
+    ? remaining.flatMap((wk, wi) => wk.teams.map((i) => ({
+        key: `med-${wk.week}-${i}`, week: wk.week, team: i,
+        pTop: medTop[wi][i] / sims,
+        focusDistIfTop: norm(medPlace[wi][i][1], medN[wi][i][1]),
+        focusDistIfBottom: norm(medPlace[wi][i][0], medN[wi][i][0]),
+      })))
+    : [];
+
+  const focusRecord = focus == null ? [] : Array.from(gainN, (n, k) => ({
+    wins: k, losses: maxGain - k, p: n / sims, dist: norm(gainPlace[k], n),
+  })).filter((x) => x.p > 0);
+
+  const top = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n)
+    .map(([k, c]) => ({ teams: k.split(",").map(Number), p: c / sims }));
+
+  return {
+    teams: teamResults, games: gameResults, medians: medianResults, focusRecord,
+    topSeedings: top(seedings, 3000), topFields: top(fields, 8),
+    distinctSeedings: seedings.size, distinctFields: fields.size, sims,
+  };
 }
 
 /**

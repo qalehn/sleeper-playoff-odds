@@ -84,3 +84,29 @@ test("seed targets: conditional distributions are consistent", () => {
     }
   }
 });
+
+test("median outcomes and record paths are consistent", () => {
+  const m = buildModel(data);
+  const me = m.teams.findIndex((t) => t.rid === 4);
+  const r = simulate(m, { sims: 20000, focus: me });
+  const mine = r.teams[me];
+  // 3 weeks x 14 teams of median results; exactly 7 of 14 finish top half each week
+  assert.equal(r.medians.length, 42);
+  for (const w of [12, 13, 14]) {
+    const s = r.medians.filter((x) => x.week === w).reduce((a, x) => a + x.pTop, 0);
+    assert.ok(Math.abs(s - 7) < 1e-9);
+  }
+  for (const md of r.medians) {
+    if (!md.focusDistIfTop || !md.focusDistIfBottom) continue;
+    const mixed = md.pTop * targetProb(md.focusDistIfTop, "eq:4", m) + (1 - md.pTop) * targetProb(md.focusDistIfBottom, "eq:4", m);
+    assert.ok(Math.abs(mixed - mine.dist[3]) < 1e-9);
+  }
+  // own remaining record: 6 games (3 H2H + 3 median), probabilities sum to 1, expected gain matches projWins
+  assert.ok(r.focusRecord.every((x) => x.wins + x.losses === 6));
+  assert.ok(Math.abs(r.focusRecord.reduce((a, x) => a + x.p, 0) - 1) < 1e-9);
+  const gain = r.focusRecord.reduce((a, x) => a + x.p * x.wins, 0);
+  assert.ok(Math.abs(m.teams[me].wins + gain - mine.projWins) < 1e-9);
+  // seedings: sorted, and each seeding's frequency is <= the field's
+  assert.ok(r.topSeedings[0].p >= r.topSeedings[1].p);
+  assert.ok(r.topFields[0].p >= r.topSeedings[0].p);
+});

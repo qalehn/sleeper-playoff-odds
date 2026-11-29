@@ -75,6 +75,7 @@ async function init() {
     if (e.target.id !== "targetSelect") return;
     state.target = e.target.value;
     renderFocus(state.model, state.result, state.baseline); // no re-sim needed
+    renderOutcomes(state.model, state.result);
     updateUrl();
   });
   $("resetLocks").addEventListener("click", () => { state.locks = {}; run(); });
@@ -163,6 +164,7 @@ function render() {
   $("resetLocks").hidden = !Object.keys(state.locks).length;
   $("resetLocks").textContent = `Clear ${Object.keys(state.locks).length} what-if${Object.keys(state.locks).length > 1 ? "s" : ""}`;
   renderFocus(m, r, b);
+  renderOutcomes(m, r);
   renderStandings(m, r, b);
   renderSchedule(m, r);
 }
@@ -182,17 +184,51 @@ function renderFocus(m, r, b) {
   const tDelta = tBase != null && Math.abs(tNow - tBase) >= 0.0005
     ? `<span class="delta ${tNow >= tBase ? "up" : "down"}">${pts(tNow - tBase)} with what-ifs</span>` : "";
 
-  const games = r.games.map((g) => {
-    if (g.locked != null) return null;
+  const f = state.focus;
+  const items = [];
+  for (const g of r.games) {
+    if (g.locked != null) continue;
     const pa = tProb(g.focusDistIfA), pb = tProb(g.focusDistIfB);
-    if (pa == null || pb == null) return null;
-    const mine = g.a === state.focus || g.b === state.focus;
-    const better = pa >= pb ? g.a : g.b;
-    return { g, mine, pa, pb, better, worse: better === g.a ? g.b : g.a, hi: Math.max(pa, pb), lo: Math.min(pa, pb), impact: Math.abs(pa - pb) };
-  }).filter(Boolean);
-  const own = games.filter((x) => x.mine).sort((a, b) => a.g.week - b.g.week);
-  const root = games.filter((x) => !x.mine && x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 8);
-  const quiet = games.filter((x) => !x.mine && x.impact < 0.005).length;
+    if (pa == null || pb == null) continue;
+    items.push({ kind: "h2h", week: g.week, g, pa, pb, pA: g.pA, mine: g.a === f || g.b === f });
+  }
+  for (const md of r.medians || []) {
+    const pa = tProb(md.focusDistIfTop), pb = tProb(md.focusDistIfBottom);
+    if (pa == null || pb == null) continue;
+    items.push({ kind: "med", week: md.week, md, pa, pb, pA: md.pTop, mine: md.team === f });
+  }
+  items.forEach((x) => {
+    x.aBetter = x.pa >= x.pb;
+    x.hi = Math.max(x.pa, x.pb); x.lo = Math.min(x.pa, x.pb);
+    x.impact = x.hi - x.lo;
+    x.pBetter = x.aBetter ? x.pA : 1 - x.pA; // how likely the outcome you're rooting for is
+  });
+  const own = items.filter((x) => x.mine).sort((a, b) => a.week - b.week || (a.kind === "h2h" ? -1 : 1));
+  const others = items.filter((x) => !x.mine);
+  const root = others.filter((x) => x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 10);
+  const quiet = others.length - others.filter((x) => x.impact >= 0.005).length;
+
+  const ownLine = (x) => {
+    if (x.kind === "h2h") {
+      const g = x.g, opp = g.a === f ? g.b : g.a;
+      const pWin = g.a === f ? g.pA : 1 - g.pA;
+      const ifW = g.a === f ? x.pa : x.pb, ifL = g.a === f ? x.pb : x.pa;
+      const flip = ifL > ifW + 0.005 ? ` <span class="delta down">a loss helps here</span>` : "";
+      return `<li><span class="wk">Wk ${g.week}</span><span class="tag">H2H</span> vs ${esc(m.teams[opp].name)} <span class="muted">(${pct(pWin, 0)} to win)</span>
+        <span class="split">Win → <b>${pct(ifW)}</b> · Lose → <b>${pct(ifL)}</b>${flip}</span></li>`;
+    }
+    const flip = x.pb > x.pa + 0.005 ? ` <span class="delta down">missing it helps here</span>` : "";
+    return `<li><span class="wk">Wk ${x.week}</span><span class="tag med">Median</span> top half of scorers <span class="muted">(${pct(x.pA, 0)} likely)</span>
+      <span class="split">Top half → <b>${pct(x.pa)}</b> · Bottom half → <b>${pct(x.pb)}</b>${flip}</span></li>`;
+  };
+  const rootLine = (x) => {
+    const what = x.kind === "h2h"
+      ? (() => { const better = x.aBetter ? x.g.a : x.g.b, worse = x.aBetter ? x.g.b : x.g.a;
+          return `<span class="tag">H2H</span> Root for <b>${esc(m.teams[better].name)}</b> over ${esc(m.teams[worse].name)}`; })()
+      : `<span class="tag med">Median</span> Root for <b>${esc(m.teams[x.md.team].name)}</b> to ${x.aBetter ? "finish in the top half" : "finish in the bottom half"}`;
+    return `<li><span class="wk">Wk ${x.week}</span>${what} <span class="muted">(${pct(x.pBetter, 0)} likely)</span>
+      <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span></li>`;
+  };
 
   const T = m.teams.length;
   const opt = (v, l) => `<option value="${v}" ${v === target ? "selected" : ""}>${l}</option>`;
@@ -218,22 +254,61 @@ function renderFocus(m, r, b) {
     <div class="target-row">${targetSelect}
       ${isMilestone ? "" : `<div class="stat target-stat"><div class="stat-label">Chance of ${esc(tLabel)}</div><div class="stat-value">${pct(tNow)}</div>${tDelta}</div>`}
     </div>
-    ${own.length ? `<div class="guide"><h3>Your games</h3><ul>${own.map((x) => {
-      const opp = x.g.a === state.focus ? x.g.b : x.g.a;
-      const pWin = x.g.a === state.focus ? x.g.pA : 1 - x.g.pA;
-      const ifW = x.g.a === state.focus ? x.pa : x.pb;
-      const ifL = x.g.a === state.focus ? x.pb : x.pa;
-      const flip = ifL > ifW + 0.005 ? ` <span class="delta down">a loss helps here</span>` : "";
-      return `<li><span class="wk">Wk ${x.g.week}</span> vs ${esc(m.teams[opp].name)} <span class="muted">(${pct(pWin, 0)} to win)</span>
-        <span class="split">Win → <b>${pct(ifW)}</b> · Lose → <b>${pct(ifL)}</b>${flip}</span></li>`;
-    }).join("")}</ul></div>` : ""}
-    <div class="guide"><h3>Rooting guide · ${esc(tLabel)}</h3>${root.length ? `<ul>${root.map((x) =>
-      `<li><span class="wk">Wk ${x.g.week}</span> Root for <b>${esc(m.teams[x.better].name)}</b> over ${esc(m.teams[x.worse].name)}
-        <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span></li>`).join("")}</ul>` : `<p class="muted">No other game moves your odds of ${esc(tLabel)} by more than half a point.</p>`}
-      ${root.length && quiet ? `<p class="muted small">${quiet} other game${quiet > 1 ? "s" : ""} barely matter (under 0.5 pp).</p>` : ""}
-      <p class="muted small">Odds shown are your chance of ${esc(tLabel)} if each side wins. Lock results on the schedule below to see a full scenario.</p>
+    ${own.length ? `<div class="guide"><h3>Your games</h3><ul>${own.map(ownLine).join("")}</ul></div>` : ""}
+    <div class="guide"><h3>Rooting guide · ${esc(tLabel)}</h3>${root.length ? `<ul>${root.map(rootLine).join("")}</ul>` : `<p class="muted">No other result moves your odds of ${esc(tLabel)} by more than half a point.</p>`}
+      ${root.length && quiet ? `<p class="muted small">${quiet} other result${quiet > 1 ? "s" : ""} barely matter (under 0.5 pp).</p>` : ""}
+      <p class="muted small">Each line shows your chance of ${esc(tLabel)} if that result happens vs. if it doesn't${m.median ? ". Median rows are about a team's score vs. the whole league that week, separate from its head-to-head game" : ""}. Lock H2H results on the schedule below to build a full scenario.</p>
     </div>
   `;
+}
+
+function renderOutcomes(m, r) {
+  const card = $("outcomesCard");
+  const f = state.focus, target = state.target;
+  const tLabel = targetLabel(target, m);
+  const P = m.playoffTeams;
+  const parts = [];
+
+  if (f != null && r.focusRecord.length) {
+    const rows = [...r.focusRecord].sort((a, b) => b.wins - a.wins);
+    const maxP = Math.max(...rows.map((x) => x.p));
+    parts.push(`<div class="outcome-block"><h3>Your remaining record${m.median ? " (H2H + median)" : ""}</h3>
+      <table class="mini"><thead><tr><th class="l">Record</th><th class="l">How likely</th><th>Chance of ${esc(tLabel)}</th></tr></thead><tbody>
+      ${rows.map((x) => `<tr class="${x.p === maxP ? "likely" : ""}">
+        <td class="l">${x.wins}–${x.losses}${x.p === maxP ? ` <span class="tag">most likely</span>` : ""}</td>
+        <td class="l"><span class="pbar"><span style="width:${((x.p / maxP) * 100).toFixed(1)}%"></span></span>${pct(x.p)}</td>
+        <td><b>${pct(targetProb(x.dist, target, m))}</b></td></tr>`).join("")}
+      </tbody></table></div>`);
+  }
+
+  const seedOf = (s) => s.teams.indexOf(f) + 1; // 0 = missed the playoffs
+  const N = Number((target.split(":")[1]) || 0);
+  const canFilter = f != null && (target === "playoff" || target === "bye" || N <= P);
+  const hits = (s) => {
+    const k = seedOf(s);
+    if (target === "playoff") return k > 0;
+    if (target === "bye") return k > 0 && k <= m.byes;
+    return target.startsWith("eq:") ? k === N : k > 0 && k <= N;
+  };
+  const list = (canFilter ? r.topSeedings.filter(hits) : r.topSeedings).slice(0, 5);
+  const tP = canFilter ? targetProb(r.teams[f].dist, target, m) : null;
+  const chips = (teamsList, numbered) => teamsList.map((i, k) =>
+    `<span class="chip ${i === f ? "me" : ""}">${numbered ? `<b>${k + 1}</b>` : ""}${esc(m.teams[i].name)}</span>`).join("");
+  parts.push(`<div class="outcome-block"><h3>${canFilter ? `Most likely seedings with ${esc(tLabel)}` : `Most likely top-${P} seedings`}</h3>
+    ${list.length ? `<ol class="seedings">${list.map((s) => `<li><div class="seedline">${chips(s.teams, true)}</div>
+      <div class="muted small">${pct(s.p)} of all sims${tP ? ` · ${pct(s.p / tP)} of your “${esc(tLabel)}” outcomes` : ""}</div></li>`).join("")}</ol>`
+      : `<p class="muted">None of the simulations produced ${esc(tLabel)}.</p>`}
+    <p class="muted small">${r.distinctSeedings.toLocaleString()} different top-${P} orders showed up across ${r.sims.toLocaleString()} sims${r.topSeedings[0] && r.topSeedings[0].p < 0.2 ? ", so even the most likely exact order is a long shot" : ""}. Most likely playoff fields, in any order:</p>
+    <ol class="seedings">${r.topFields.slice(0, 3).map((s) => {
+      const ordered = [...s.teams].sort((a, b) => r.teams[a].avgSeed - r.teams[b].avgSeed);
+      return `<li><div class="seedline">${chips(ordered, false)}</div><div class="muted small">${pct(s.p)} of sims</div></li>`;
+    }).join("")}</ol>
+  </div>`);
+
+  card.hidden = false;
+  card.innerHTML = `<div class="card-head"><h2>Most likely outcomes</h2>
+    <p class="hint">How the rest of the season most often plays out in the simulations${f != null ? `, and how each path affects your chance of ${esc(tLabel)}` : ""}.</p></div>
+    <div class="outcomes">${parts.join("")}</div>`;
 }
 
 function validTarget(t, m) {
