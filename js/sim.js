@@ -1,0 +1,214 @@
+// Monte Carlo playoff-odds engine for Sleeper leagues.
+// Pure functions, no DOM — runs in the browser and in Node tests.
+
+export function buildModel(data, { halfLife = null } = {}) {
+  const { league, rosters, users, matchupsByWeek } = data;
+  const s = league.settings || {};
+  const userById = new Map((users || []).map((u) => [u.user_id, u]));
+
+  const teams = rosters
+    .map((r) => {
+      const u = userById.get(r.owner_id);
+      const st = r.settings || {};
+      return {
+        rid: r.roster_id,
+        name: (u && u.metadata && u.metadata.team_name) || (u && u.display_name) || `Team ${r.roster_id}`,
+        owner: (u && u.display_name) || "",
+        avatar: (u && u.avatar) || null,
+        division: st.division || 0,
+        wins: st.wins || 0,
+        losses: st.losses || 0,
+        ties: st.ties || 0,
+        pf: (st.fpts || 0) + (st.fpts_decimal || 0) / 100,
+        pa: (st.fpts_against || 0) + (st.fpts_against_decimal || 0) / 100,
+      };
+    })
+    .sort((a, b) => a.rid - b.rid);
+  const idx = new Map(teams.map((t, i) => [t.rid, i]));
+
+  const startWeek = s.start_week || 1;
+  const regEnd = (s.playoff_week_start || 15) - 1;
+  const done = league.status === "complete" || league.status === "post_season";
+  let lastScored = done ? regEnd : s.last_scored_leg != null ? s.last_scored_leg : Math.max(startWeek - 1, (s.leg || startWeek) - 1);
+  lastScored = Math.min(lastScored, regEnd);
+
+  // Score history from completed weeks
+  const history = teams.map(() => []);
+  for (let w = startWeek; w <= lastScored; w++) {
+    for (const m of matchupsByWeek[w] || []) {
+      const i = idx.get(m.roster_id);
+      if (i == null || m.matchup_id == null) continue;
+      history[i].push({ week: w, pts: Number(m.points) || 0 });
+    }
+  }
+
+  // Remaining schedule
+  const remaining = [];
+  for (let w = lastScored + 1; w <= regEnd; w++) {
+    const groups = new Map();
+    for (const m of matchupsByWeek[w] || []) {
+      if (m.matchup_id == null || !idx.has(m.roster_id)) continue;
+      if (!groups.has(m.matchup_id)) groups.set(m.matchup_id, []);
+      groups.get(m.matchup_id).push(idx.get(m.roster_id));
+    }
+    const games = [];
+    const playing = new Set();
+    for (const [mid, list] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+      list.forEach((i) => playing.add(i));
+      if (list.length === 2) games.push({ key: `${w}-${mid}`, week: w, a: list[0], b: list[1] });
+    }
+    remaining.push({ week: w, games, teams: [...playing] });
+  }
+
+  // Scoring model: (optionally recency-weighted) mean & SD, shrunk toward league norms
+  const all = history.flat().map((h) => h.pts);
+  const leagueMean = all.length ? all.reduce((a, b) => a + b, 0) / all.length : 100;
+  let ss = 0, dof = 0;
+  history.forEach((h) => {
+    if (h.length < 2) return;
+    const m = h.reduce((a, b) => a + b.pts, 0) / h.length;
+    h.forEach((x) => (ss += (x.pts - m) ** 2));
+    dof += h.length - 1;
+  });
+  const pooledSD = dof > 0 ? Math.sqrt(ss / dof) : Math.max(10, leagueMean * 0.2);
+  const K_MEAN = 2, K_SD = 4;
+  teams.forEach((t, i) => {
+    const h = history[i];
+    if (!h.length) { t.mu = leagueMean; t.sd = pooledSD; t.games = 0; return; }
+    const w = h.map((x) => (halfLife ? Math.pow(0.5, (lastScored - x.week) / halfLife) : 1));
+    const sw = w.reduce((a, b) => a + b, 0);
+    const sw2 = w.reduce((a, b) => a + b * b, 0);
+    const neff = (sw * sw) / sw2;
+    const m = h.reduce((a, x, k) => a + w[k] * x.pts, 0) / sw;
+    const v = h.reduce((a, x, k) => a + w[k] * (x.pts - m) ** 2, 0) / sw;
+    t.rawMean = m;
+    t.mu = (neff * m + K_MEAN * leagueMean) / (neff + K_MEAN);
+    t.sd = Math.sqrt((Math.max(neff - 1, 0) * v + K_SD * pooledSD ** 2) / (Math.max(neff - 1, 0) + K_SD));
+    t.games = h.length;
+  });
+
+  const playoffTeams = Math.min(s.playoff_teams || 6, teams.length);
+  let bracket = 1;
+  while (bracket < playoffTeams) bracket *= 2;
+
+  return {
+    league, teams, history, remaining, lastScored, regEnd, startWeek,
+    playoffTeams, byes: bracket - playoffTeams,
+    median: s.league_average_match === 1,
+    divisions: s.divisions || 0,
+    leagueMean, pooledSD,
+  };
+}
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Rank team indices by wins (ties = ½), then points for; division winners first if divisions exist.
+export function rankTeams(wins, pf, teams, divisions) {
+  const order = teams.map((_, i) => i).sort((x, y) => wins[y] - wins[x] || pf[y] - pf[x]);
+  if (!divisions) return order;
+  const seen = new Set(), winners = [];
+  for (const i of order) {
+    const d = teams[i].division;
+    if (d && !seen.has(d)) { seen.add(d); winners.push(i); }
+  }
+  if (!winners.length) return order;
+  const w = new Set(winners);
+  return [...winners, ...order.filter((i) => !w.has(i))];
+}
+
+/**
+ * locks: { [gameKey]: teamIndex } forces that team to win the head-to-head game.
+ * focus: team index for the rooting guide (or null).
+ */
+export function simulate(model, { sims = 20000, locks = {}, focus = null, seed = 12345 } = {}) {
+  const { teams, remaining, playoffTeams, byes, median, divisions } = model;
+  const T = teams.length;
+  const rand = mulberry32(seed);
+  let spare = null;
+  const normal = () => {
+    if (spare !== null) { const v = spare; spare = null; return v; }
+    let u = 0; while (u === 0) u = rand();
+    const r = Math.sqrt(-2 * Math.log(u)), th = 2 * Math.PI * rand();
+    spare = r * Math.sin(th);
+    return r * Math.cos(th);
+  };
+
+  const games = remaining.flatMap((wk) => wk.games);
+  const G = games.length;
+  const place = Array.from({ length: T }, () => new Float64Array(T));
+  const winSum = new Float64Array(T);
+  const aWins = new Float64Array(G);
+  const condN = Array.from({ length: G }, () => [0, 0]);
+  const condP = Array.from({ length: G }, () => [0, 0]);
+  const gameOutcome = new Int8Array(G);
+
+  const baseWins = teams.map((t) => t.wins + 0.5 * t.ties);
+  const basePF = teams.map((t) => t.pf);
+  const wins = new Float64Array(T), pf = new Float64Array(T), score = new Float64Array(T);
+
+  for (let n = 0; n < sims; n++) {
+    for (let i = 0; i < T; i++) { wins[i] = baseWins[i]; pf[i] = basePF[i]; }
+    let g = 0;
+    for (const wk of remaining) {
+      for (const i of wk.teams) score[i] = Math.max(0, teams[i].mu + teams[i].sd * normal());
+      for (const gm of wk.games) {
+        const lock = locks[gm.key];
+        if (lock != null) {
+          const loser = lock === gm.a ? gm.b : gm.a;
+          if (score[lock] < score[loser]) { const tmp = score[lock]; score[lock] = score[loser]; score[loser] = tmp; }
+        }
+        const aw = score[gm.a] > score[gm.b];
+        if (aw) { wins[gm.a] += 1; aWins[g] += 1; } else { wins[gm.b] += 1; }
+        gameOutcome[g] = aw ? 0 : 1;
+        g++;
+      }
+      if (median && wk.teams.length > 1) {
+        const sorted = [...wk.teams].sort((x, y) => score[y] - score[x]);
+        const half = Math.floor(sorted.length / 2);
+        for (let k = 0; k < half; k++) wins[sorted[k]] += 1;
+      }
+      for (const i of wk.teams) pf[i] += score[i];
+    }
+    const order = rankTeams(wins, pf, teams, divisions);
+    let focusIn = 0;
+    for (let p = 0; p < T; p++) {
+      place[order[p]][p] += 1;
+      if (order[p] === focus && p < playoffTeams) focusIn = 1;
+    }
+    for (let i = 0; i < T; i++) winSum[i] += wins[i];
+    if (focus != null) {
+      for (let k = 0; k < G; k++) { condN[k][gameOutcome[k]] += 1; condP[k][gameOutcome[k]] += focusIn; }
+    }
+  }
+
+  const teamResults = teams.map((t, i) => {
+    const dist = Array.from(place[i], (c) => c / sims);
+    const sum = (from, to) => dist.slice(from, to).reduce((a, b) => a + b, 0);
+    return {
+      i, rid: t.rid,
+      playoff: sum(0, playoffTeams),
+      bye: byes > 0 ? sum(0, byes) : null,
+      top: dist[0],
+      dist,
+      avgSeed: dist.reduce((a, p, k) => a + p * (k + 1), 0),
+      projWins: winSum[i] / sims,
+    };
+  });
+
+  const gameResults = games.map((gm, k) => ({
+    ...gm,
+    pA: aWins[k] / sims,
+    locked: locks[gm.key] != null ? locks[gm.key] : null,
+    focusIfA: condN[k][0] ? condP[k][0] / condN[k][0] : null,
+    focusIfB: condN[k][1] ? condP[k][1] / condN[k][1] : null,
+  }));
+
+  return { teams: teamResults, games: gameResults, sims };
+}

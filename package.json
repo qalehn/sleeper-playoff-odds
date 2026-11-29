@@ -1,0 +1,10 @@
+{
+  "name": "sleeper-playoff-odds",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Monte Carlo playoff and seed odds for a Sleeper fantasy football league",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

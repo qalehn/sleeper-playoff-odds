@@ -1,0 +1,66 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { buildModel, simulate, rankTeams } from "../js/sim.js";
+
+const data = JSON.parse(fs.readFileSync(new URL("./fixture.json", import.meta.url)));
+
+test("model reads league structure", () => {
+  const m = buildModel(data);
+  assert.equal(m.teams.length, 14);
+  assert.equal(m.playoffTeams, 6);
+  assert.equal(m.byes, 2);
+  assert.equal(m.median, true);
+  assert.deepEqual(m.remaining.map((w) => w.week), [12, 13, 14]);
+  m.remaining.forEach((w) => assert.equal(w.games.length, 7));
+  assert.ok(m.teams.every((t) => t.sd > 0 && t.mu > 0));
+});
+
+test("probabilities are coherent", () => {
+  const m = buildModel(data);
+  const r = simulate(m, { sims: 20000 });
+  const totalPlayoff = r.teams.reduce((a, t) => a + t.playoff, 0);
+  assert.ok(Math.abs(totalPlayoff - 6) < 1e-9, "playoff odds sum to 6");
+  const totalBye = r.teams.reduce((a, t) => a + t.bye, 0);
+  assert.ok(Math.abs(totalBye - 2) < 1e-9, "bye odds sum to 2");
+  r.teams.forEach((t) => assert.ok(Math.abs(t.dist.reduce((a, b) => a + b, 0) - 1) < 1e-9));
+  // each place filled exactly once per sim
+  for (let p = 0; p < 14; p++) assert.ok(Math.abs(r.teams.reduce((a, t) => a + t.dist[p], 0) - 1) < 1e-9);
+  // 6 games left (3 H2H + 3 median): wins gained per team between 0 and 6, league total = 3*(7+7)=42
+  const base = m.teams.reduce((a, t) => a + t.wins, 0);
+  const proj = r.teams.reduce((a, t) => a + t.projWins, 0);
+  assert.ok(Math.abs(proj - base - 42) < 1e-6);
+  // 21-1 team should be near-certain; 1-21 team out
+  const byRid = (rid) => r.teams.find((t) => t.rid === rid);
+  assert.ok(byRid(7).playoff > 0.99);
+  assert.ok(byRid(9).playoff < 0.01);
+});
+
+test("locking a win raises that team's odds", () => {
+  const m = buildModel(data);
+  const me = m.teams.findIndex((t) => t.rid === 4);
+  const myGames = m.remaining.flatMap((w) => w.games).filter((g) => g.a === me || g.b === me);
+  const locks = Object.fromEntries(myGames.map((g) => [g.key, me]));
+  const base = simulate(m, { sims: 20000, focus: me });
+  const won = simulate(m, { sims: 20000, focus: me, locks });
+  assert.ok(won.teams[me].playoff >= base.teams[me].playoff);
+  won.games.filter((g) => locks[g.key] != null).forEach((g) => assert.equal(g.a === me ? g.pA : 1 - g.pA, 1));
+  // conditional odds for own game: winning should be better than losing
+  const g = base.games.find((x) => x.a === me || x.b === me);
+  const ifW = g.a === me ? g.focusIfA : g.focusIfB, ifL = g.a === me ? g.focusIfB : g.focusIfA;
+  assert.ok(ifW > ifL);
+});
+
+test("tiebreak is wins then points for", () => {
+  const teams = [{ division: 0 }, { division: 0 }, { division: 0 }];
+  assert.deepEqual(rankTeams([5, 5, 6], [900, 950, 800], teams, 0), [2, 1, 0]);
+});
+
+test("completed season has no remaining games", () => {
+  const done = structuredClone(data);
+  done.league.status = "complete";
+  const m = buildModel(done);
+  assert.equal(m.remaining.length, 0);
+  const r = simulate(m, { sims: 10 });
+  r.teams.forEach((t) => assert.ok(t.playoff === 0 || t.playoff === 1));
+});

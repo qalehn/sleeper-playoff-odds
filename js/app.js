@@ -1,0 +1,291 @@
+import { loadLeague } from "./sleeper.js";
+import { buildModel, simulate } from "./sim.js";
+
+// ---- Defaults (edit these for your league) ----
+const DEFAULT_LEAGUE = "1312546085192867840";
+const DEFAULT_USERNAME = "qalehn1997"; // pre-selects this Sleeper user's team
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+
+const params = new URLSearchParams(location.search);
+const state = {
+  leagueId: params.get("league") || store.get("leagueId") || DEFAULT_LEAGUE,
+  data: null,
+  model: null,
+  focus: null, // team index
+  locks: {},
+  modelType: params.get("model") || "season",
+  sims: 25000,
+  result: null,
+  baseline: null,
+};
+
+const pct = (p, digits = 1) => {
+  if (p == null) return "—";
+  if (p === 0) return "0%";
+  if (p === 1) return "100%";
+  if (p < 0.001) return "<0.1%";
+  if (p > 0.999) return ">99.9%";
+  return (p * 100).toFixed(p < 0.1 || p > 0.9 ? digits : 0) + "%";
+};
+const pts = (d) => (d >= 0 ? "+" : "−") + Math.abs(d * 100).toFixed(1) + " pp";
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ord = (n) => { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
+const avatar = (t, size = "") =>
+  t.avatar
+    ? `<img class="av ${size}" src="https://sleepercdn.com/avatars/thumbs/${esc(t.avatar)}" alt="" loading="lazy" />`
+    : `<span class="av ${size} av-blank">${esc(t.name.slice(0, 1))}</span>`;
+const record = (t) => `${t.wins}-${t.losses}${t.ties ? "-" + t.ties : ""}`;
+
+function updateUrl() {
+  const p = new URLSearchParams();
+  if (state.leagueId !== DEFAULT_LEAGUE) p.set("league", state.leagueId);
+  if (state.focus != null) p.set("team", state.model.teams[state.focus].rid);
+  if (state.modelType !== "season") p.set("model", state.modelType);
+  const q = p.toString();
+  history.replaceState(null, "", q ? "?" + q : location.pathname);
+}
+
+async function init() {
+  $("leagueInput").value = state.leagueId;
+  $("modelSelect").value = state.modelType;
+  $("leagueForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const id = $("leagueInput").value.trim().match(/\d{6,}/);
+    if (!id) return showError("Paste a Sleeper league ID or league URL.");
+    state.leagueId = id[0];
+    state.locks = {};
+    store.set("leagueId", state.leagueId);
+    load();
+  });
+  $("focusSelect").addEventListener("change", (e) => {
+    state.focus = e.target.value === "" ? null : Number(e.target.value);
+    if (state.focus != null) store.set(`focus:${state.leagueId}`, state.model.teams[state.focus].rid);
+    run();
+  });
+  $("modelSelect").addEventListener("change", (e) => { state.modelType = e.target.value; rebuild(); });
+  $("simsSelect").addEventListener("change", (e) => { state.sims = Number(e.target.value); run(); });
+  $("resetLocks").addEventListener("click", () => { state.locks = {}; run(); });
+  $("schedule").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-game]");
+    if (!btn) return;
+    const key = btn.dataset.game, i = Number(btn.dataset.team);
+    if (state.locks[key] === i) delete state.locks[key]; else state.locks[key] = i;
+    run();
+  });
+  setupTooltips();
+  load();
+}
+
+async function load() {
+  showError(null);
+  setStatus("Loading from Sleeper…");
+  try {
+    state.data = await loadLeague(state.leagueId);
+  } catch (err) {
+    setStatus("");
+    $("title").textContent = "Couldn't load league";
+    return showError(err.message || String(err));
+  }
+  rebuild(true);
+}
+
+function rebuild(pickFocus = false) {
+  state.model = buildModel(state.data, { halfLife: state.modelType === "recent" ? 3 : null });
+  const teams = state.model.teams;
+  if (pickFocus) {
+    const wantRid = Number(params.get("team") || store.get(`focus:${state.leagueId}`)) || null;
+    let f = teams.findIndex((t) => t.rid === wantRid);
+    if (f < 0) f = teams.findIndex((t) => t.owner.toLowerCase() === DEFAULT_USERNAME.toLowerCase());
+    state.focus = f >= 0 ? f : null;
+    const sel = $("focusSelect");
+    sel.innerHTML = `<option value="">— none —</option>` +
+      [...teams.keys()].sort((a, b) => teams[a].name.localeCompare(teams[b].name))
+        .map((i) => `<option value="${i}">${esc(teams[i].name)}</option>`).join("");
+  }
+  $("focusSelect").value = state.focus == null ? "" : String(state.focus);
+  renderHeader();
+  run();
+}
+
+function run() {
+  setStatus("Simulating…");
+  // let the status paint before the (fast, synchronous) simulation
+  setTimeout(() => {
+    const t0 = performance.now();
+    const opts = { sims: state.sims, focus: state.focus };
+    state.result = simulate(state.model, { ...opts, locks: state.locks });
+    state.baseline = Object.keys(state.locks).length ? simulate(state.model, opts) : null;
+    render();
+    updateUrl();
+    setStatus(`${state.sims.toLocaleString()} sims in ${Math.round(performance.now() - t0)} ms`);
+  }, 10);
+}
+
+function renderHeader() {
+  const m = state.model, l = m.league;
+  $("eyebrow").textContent = `${l.season} season · Sleeper`;
+  $("title").textContent = l.name;
+  const left = m.remaining.length;
+  const parts = [
+    `${m.teams.length} teams`,
+    `top ${m.playoffTeams} make the playoffs${m.byes ? `, top ${m.byes} get byes` : ""}`,
+    m.median ? "H2H + median game each week" : "head-to-head",
+    left ? `${left} regular-season week${left > 1 ? "s" : ""} left (Wk ${m.lastScored + 1}–${m.regEnd})` : "regular season complete",
+  ];
+  $("subtitle").textContent = parts.join(" · ");
+  document.title = `Playoff Odds · ${l.name}`;
+  $("methodText").innerHTML =
+    `Every remaining week is simulated ${state.sims.toLocaleString()} times. Each team's weekly score is drawn from a normal distribution ` +
+    `based on its ${state.modelType === "recent" ? "recency-weighted (3-week half-life)" : "season"} scoring average and spread through Week ${m.lastScored}, ` +
+    `shrunk toward the league norm (${m.leagueMean.toFixed(1)} ± ${m.pooledSD.toFixed(1)} pts) so small samples don't overreact. ` +
+    (m.median ? "Each week the higher scorer wins the head-to-head and the top half of scorers also bank a median win. " : "") +
+    `Seeds are ordered by wins, then total points for${m.divisions ? ", with division winners seeded first" : ""}. ` +
+    `“100%” and “0%” mean it happened in every simulation, not that it's mathematically clinched. ` +
+    `The model doesn't know about injuries, byes, or trades, so treat it as a baseline.`;
+}
+
+function render() {
+  const { model: m, result: r, baseline: b } = state;
+  $("resetLocks").hidden = !Object.keys(state.locks).length;
+  $("resetLocks").textContent = `Clear ${Object.keys(state.locks).length} what-if${Object.keys(state.locks).length > 1 ? "s" : ""}`;
+  renderFocus(m, r, b);
+  renderStandings(m, r, b);
+  renderSchedule(m, r);
+}
+
+function renderFocus(m, r, b) {
+  const card = $("focusCard");
+  if (state.focus == null) { card.hidden = true; return; }
+  card.hidden = false;
+  const t = m.teams[state.focus], tr = r.teams[state.focus], br = b && b.teams[state.focus];
+  const delta = (k) => (br && Math.abs(tr[k] - br[k]) >= 0.0005 ? `<span class="delta ${tr[k] >= br[k] ? "up" : "down"}">${pts(tr[k] - br[k])} with what-ifs</span>` : "");
+  const curRank = currentOrder(m).indexOf(state.focus) + 1;
+
+  const games = r.games.map((g) => {
+    if (g.locked != null || g.focusIfA == null || g.focusIfB == null) return null;
+    const mine = g.a === state.focus || g.b === state.focus;
+    const better = g.focusIfA >= g.focusIfB ? g.a : g.b;
+    return { g, mine, better, worse: better === g.a ? g.b : g.a, hi: Math.max(g.focusIfA, g.focusIfB), lo: Math.min(g.focusIfA, g.focusIfB), impact: Math.abs(g.focusIfA - g.focusIfB) };
+  }).filter(Boolean);
+  const own = games.filter((x) => x.mine).sort((a, b) => a.g.week - b.g.week);
+  const root = games.filter((x) => !x.mine && x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 6);
+
+  const stat = (label, value, extra = "") => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div>${extra}</div>`;
+  card.innerHTML = `
+    <div class="focus-head">${avatar(t, "lg")}<div><h2>${esc(t.name)}</h2>
+      <p class="sub">${record(t)} · ${t.pf.toFixed(1)} PF · currently ${ord(curRank)}</p></div></div>
+    <div class="stats">
+      ${stat("Make playoffs", pct(tr.playoff), delta("playoff"))}
+      ${tr.bye != null ? stat("First-round bye", pct(tr.bye), delta("bye")) : ""}
+      ${stat("#1 seed", pct(tr.top), delta("top"))}
+      ${stat("Avg finish", tr.avgSeed.toFixed(1))}
+      ${stat("Projected wins", tr.projWins.toFixed(1))}
+    </div>
+    ${own.length ? `<div class="guide"><h3>Your games</h3><ul>${own.map((x) => {
+      const opp = x.g.a === state.focus ? x.g.b : x.g.a;
+      const pWin = x.g.a === state.focus ? x.g.pA : 1 - x.g.pA;
+      const ifW = x.g.a === state.focus ? x.g.focusIfA : x.g.focusIfB;
+      const ifL = x.g.a === state.focus ? x.g.focusIfB : x.g.focusIfA;
+      return `<li><span class="wk">Wk ${x.g.week}</span> vs ${esc(m.teams[opp].name)} <span class="muted">(${pct(pWin, 0)} to win)</span>
+        <span class="split">Win → <b>${pct(ifW)}</b> · Lose → <b>${pct(ifL)}</b></span></li>`;
+    }).join("")}</ul></div>` : ""}
+    ${root.length ? `<div class="guide"><h3>Rooting guide</h3><ul>${root.map((x) =>
+      `<li><span class="wk">Wk ${x.g.week}</span> Root for <b>${esc(m.teams[x.better].name)}</b> over ${esc(m.teams[x.worse].name)}
+        <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span></li>`).join("")}</ul></div>` : ""}
+  `;
+}
+
+function currentOrder(m) {
+  return m.teams.map((_, i) => i).sort((x, y) => {
+    const a = m.teams[x], b = m.teams[y];
+    return b.wins + b.ties / 2 - (a.wins + a.ties / 2) || b.pf - a.pf;
+  });
+}
+
+function heatCell(p, teamName, place, cut) {
+  const a = p <= 0 ? 0 : 0.08 + 0.92 * Math.pow(p, 0.6);
+  const strong = a > 0.55;
+  const label = p >= 0.005 ? Math.round(p * 100) : p > 0 ? "·" : "";
+  return `<td class="heat ${place === cut ? "cut" : ""}" style="--a:${a.toFixed(3)}" data-tip="${esc(teamName)} finishes ${ord(place)}: ${pct(p)}"><span class="${strong ? "on-strong" : ""}">${label}</span></td>`;
+}
+
+function renderStandings(m, r, b) {
+  const order = currentOrder(m);
+  const T = m.teams.length;
+  const head = `<thead><tr>
+    <th class="l">#</th><th class="l">Team</th><th>Record</th><th>PF</th><th data-tip="Average wins at end of regular season">Proj W</th>
+    <th>Playoffs</th>${m.byes ? "<th>Bye</th>" : ""}<th>#1 seed</th>
+    ${Array.from({ length: T }, (_, k) => `<th class="seedh ${k + 1 === m.playoffTeams ? "cut" : ""}">${k + 1}</th>`).join("")}
+  </tr></thead>`;
+  const rows = order.map((i, rank) => {
+    const t = m.teams[i], tr = r.teams[i], br = b && b.teams[i];
+    const d = br ? tr.playoff - br.playoff : 0;
+    const dTag = br && Math.abs(d) >= 0.005 ? `<span class="delta ${d > 0 ? "up" : "down"}">${d > 0 ? "▲" : "▼"}${Math.abs(d * 100).toFixed(0)}</span>` : "";
+    return `<tr class="${i === state.focus ? "me" : ""} ${rank + 1 === m.playoffTeams ? "cutrow" : ""}">
+      <td class="l rank">${rank + 1}</td>
+      <td class="l team">${avatar(t)}<span><span class="tname">${esc(t.name)}</span><span class="owner">${esc(t.owner)}</span></span></td>
+      <td>${record(t)}</td><td>${t.pf.toFixed(1)}</td><td>${tr.projWins.toFixed(1)}</td>
+      <td class="big">${pct(tr.playoff)} ${dTag}</td>
+      ${m.byes ? `<td>${pct(tr.bye)}</td>` : ""}
+      <td>${pct(tr.top)}</td>
+      ${tr.dist.map((p, k) => heatCell(p, t.name, k + 1, m.playoffTeams)).join("")}
+    </tr>`;
+  }).join("");
+  $("standings").innerHTML = head + `<tbody>${rows}</tbody>`;
+}
+
+function renderSchedule(m, r) {
+  if (!m.remaining.length) {
+    $("schedule").innerHTML = `<p class="muted">The regular season is over — these are the final seeds.</p>`;
+    return;
+  }
+  const byWeek = new Map();
+  r.games.forEach((g) => { if (!byWeek.has(g.week)) byWeek.set(g.week, []); byWeek.get(g.week).push(g); });
+  $("schedule").innerHTML = [...byWeek.entries()].map(([w, games]) => `
+    <div class="week"><h3>Week ${w}</h3>
+      ${games.map((g) => {
+        const side = (i, p) => {
+          const t = m.teams[i];
+          const locked = g.locked === i, lost = g.locked != null && g.locked !== i;
+          return `<button class="side ${locked ? "locked" : ""} ${lost ? "lost" : ""} ${i === state.focus ? "me" : ""}"
+            data-game="${g.key}" data-team="${i}" aria-pressed="${locked}"
+            data-tip="${locked ? "Locked win — tap to clear" : `Lock a ${esc(t.name)} win`}">
+            ${avatar(t, "sm")}<span class="tname">${esc(t.name)}</span><span class="wp">${locked ? "W ✓" : pct(p, 0)}</span></button>`;
+        };
+        return `<div class="game">
+          ${side(g.a, g.pA)}
+          <div class="bar" aria-hidden="true"><span style="width:${(g.pA * 100).toFixed(1)}%"></span></div>
+          ${side(g.b, 1 - g.pA)}
+        </div>`;
+      }).join("")}
+    </div>`).join("");
+}
+
+function setupTooltips() {
+  const tip = $("tip");
+  document.addEventListener("pointerover", (e) => {
+    const el = e.target.closest("[data-tip]");
+    if (!el) { tip.hidden = true; return; }
+    tip.textContent = el.dataset.tip;
+    tip.hidden = false;
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.min(window.innerWidth - tw - 8, Math.max(8, r.left + r.width / 2 - tw / 2)) + "px";
+    tip.style.top = r.top - tip.offsetHeight - 6 + window.scrollY + "px";
+  });
+  document.addEventListener("scroll", () => (tip.hidden = true), { passive: true });
+}
+
+function setStatus(s) { $("status").textContent = s; }
+function showError(msg) {
+  const el = $("error");
+  el.hidden = !msg;
+  el.textContent = msg || "";
+}
+
+init();
