@@ -27,7 +27,7 @@ const state = {
 };
 
 const pct = (p, digits = 1) => {
-  if (p == null) return `<span class="muted" data-tip="Didn't happen in any simulation">n/a</span>`;
+  if (p == null) return `<span class="muted" data-tip="Too rare in the simulations to estimate">n/a</span>`;
   if (p === 0) return "0%";
   if (p === 1) return "100%";
   if (p < 0.001) return "<0.1%";
@@ -247,6 +247,15 @@ function renderFocus(m, r, b) {
     if ((pa == null || pb == null) && !mine) continue;
     items.push({ kind: "med", week: md.week, md, pa, pb, pA: md.pTop, mine });
   }
+  // Conditional odds from a handful of simulated seasons are noise. Require each side of a
+  // result to show up in at least MIN_SIMS seasons before treating its swing as real.
+  const MIN_SIMS = 300;
+  items.forEach((x) => {
+    const nA = x.pA * r.sims, nB = (1 - x.pA) * r.sims;
+    if (nA < MIN_SIMS) x.pa = null;
+    if (nB < MIN_SIMS) x.pb = null;
+    x.rare = x.pa == null || x.pb == null;
+  });
   items.forEach((x) => {
     x.aBetter = (x.pa ?? -1) >= (x.pb ?? -1);
     x.hi = Math.max(x.pa, x.pb); x.lo = Math.min(x.pa, x.pb);
@@ -256,9 +265,10 @@ function renderFocus(m, r, b) {
   const own = items.filter((x) => x.mine).sort((a, b) => a.week - b.week || (a.kind === "h2h" ? -1 : 1));
   const others = items.filter((x) => !x.mine);
   // pick the 10 most impactful results, then list them chronologically (biggest swing first within a week)
-  const root = others.filter((x) => x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 10)
+  const rareCount = others.filter((x) => x.rare).length;
+  const root = others.filter((x) => !x.rare && x.impact >= 0.005).sort((a, b) => b.impact - a.impact).slice(0, 10)
     .sort((a, b) => a.week - b.week || b.impact - a.impact);
-  const quiet = others.length - others.filter((x) => x.impact >= 0.005).length;
+  const quiet = others.filter((x) => !x.rare && x.impact < 0.005).length;
 
   const ownLine = (x) => {
     if (x.kind === "h2h") {
@@ -328,6 +338,7 @@ function renderFocus(m, r, b) {
     ${own.length ? `<div class="guide"><h3>Your games</h3><ul>${own.map(ownLine).join("")}</ul></div>` : ""}
     <div class="guide"><h3>Rooting guide · ${esc(tLabel)}</h3>${root.length ? `<ul>${root.map(rootLine).join("")}</ul>` : `<p class="muted">No other result moves your odds of ${esc(tLabel)} by more than half a point.</p>`}
       ${root.length && quiet ? `<p class="muted small">${quiet} other result${quiet > 1 ? "s" : ""} barely matter (under 0.5 pp).</p>` : ""}
+      ${rareCount ? `<p class="muted small">${rareCount} result${rareCount > 1 ? "s are" : " is"} left out because ${rareCount > 1 ? "they're" : "it's"} nearly certain one way or the other (one side came up in fewer than ${MIN_SIMS} of ${r.sims.toLocaleString()} simulated seasons, too few to measure the swing reliably).</p>` : ""}
       <p class="muted small">Each line shows your chance of ${esc(tLabel)} if that result happens vs. if it doesn't${m.median ? ". Median rows are about a team's score vs. the whole league that week, separate from its head-to-head game" : ""}. Lock H2H results on the schedule below to build a full scenario.</p>
     </div>
   `;
@@ -434,17 +445,35 @@ function whyText(x, m, target, tLabel) {
     const now = effects.map((e) => L[e.i] && `${name(e.i)} has ${L[e.i].base.toFixed(1)} so far with ${L[e.i].left + L[e.i].playing || "no"} starter${L[e.i].left + L[e.i].playing === 1 ? "" : "s"} to go`).filter(Boolean);
     if (now.length) out.push(`<p><span class="tag live">Live</span> ${now.join("; ")}. That's why this result is ${pct(x.pBetter, 0)} likely.</p>`);
   }
+  // Your own median game that week: does this result change how often you finish in the top half?
+  const own = x.kind === "h2h"
+    ? { yes: x.aBetter ? x.g.focusTopIfA : x.g.focusTopIfB, no: x.aBetter ? x.g.focusTopIfB : x.g.focusTopIfA }
+    : { yes: x.aBetter ? x.md.focusTopIfTop : x.md.focusTopIfBottom, no: x.aBetter ? x.md.focusTopIfBottom : x.md.focusTopIfTop };
+  const ownD = own.yes != null && own.no != null ? own.yes - own.no : null;
+
   const rows = effects.filter((e) => e.yes != null && e.no != null).map((e) => {
     const d = e.yes - e.no;
     const verdict = Math.abs(d) < 0.01 ? `<span class="muted">barely changes</span>`
       : `<span class="delta ${d < 0 ? "up" : "down"}">${d < 0 ? "less" : "more"} likely to finish ahead of you</span>`;
     return `<li>${name(e.i)} finishes ahead of you in <b>${pct(e.yes)}</b> of seasons with this result vs <b>${pct(e.no)}</b> if it goes the other way. ${verdict}</li>`;
   });
+  if (ownD != null) {
+    rows.push(`<li><b>You</b> get the median win in Week ${x.week} in <b>${pct(own.yes)}</b> of seasons with this result vs <b>${pct(own.no)}</b> if it goes the other way. ${
+      Math.abs(ownD) < 0.01 ? `<span class="muted">barely changes</span>` : `<span class="delta ${ownD > 0 ? "up" : "down"}">${ownD > 0 ? "more" : "less"} likely</span>`}</li>`);
+  }
   if (rows.length) out.push(`<ul class="why-list">${rows.join("")}</ul>`);
 
   const main = effects.filter((e) => e.yes != null && e.no != null)
     .sort((a, b) => Math.abs(b.yes - b.no) - Math.abs(a.yes - a.no))[0];
-  if (main && Math.abs(main.yes - main.no) >= 0.01) {
+  const mainD = main ? Math.abs(main.yes - main.no) : 0;
+  if (ownD != null && ownD >= 0.01 && ownD >= mainD) {
+    out.push(`<p><b>In short:</b> it's mostly about <b>your own median game</b>. ${x.kind === "med" && !x.aBetter
+      ? `Exactly ${Math.floor(m.teams.length / 2)} teams get a median win each week, so when ${name(x.md.team)} misses the top half, one of those spots opens up. You're close enough to the line this week to pick it up often (${pct(own.no)} → ${pct(own.yes)}). Your rivals can pick it up too, but they split that benefit, while for you it's a whole extra win.`
+      : x.kind === "med"
+        ? `This result changes how much room is left in the top half this week, which moves your own chance of a median win (${pct(own.no)} → ${pct(own.yes)}).`
+        : `The team that loses this game usually had a low score, which makes the top-half line a little easier for you to clear (${pct(own.no)} → ${pct(own.yes)}).`}${
+      main && mainD < 0.01 ? ` ${name(main.i)} finishing ahead of you barely changes either way.` : ""}</p>`);
+  } else if (main && mainD >= 0.01) {
     const keepsBehind = main.yes < main.no;
     out.push(`<p><b>In short:</b> it's mostly about ${name(main.i)}. This result makes them ${keepsBehind ? "less" : "more"} likely to finish ahead of you${
       !keepsBehind && exactish ? `, and for ${esc(tLabel)} you need some teams to stay ahead of you, not just behind` : ""}.</p>`);

@@ -222,6 +222,8 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
   const condPlace = Array.from({ length: G }, () => [new Float64Array(T), new Float64Array(T)]);
   // condAhead[g][outcome][side] = sims where game g went that way AND team a (side 0) / b (side 1) finished ahead of focus
   const condAhead = Array.from({ length: G }, () => [[0, 0], [0, 0]]);
+  const condFocusTop = Array.from({ length: G }, () => [0, 0]); // focus got the median win that week
+  const gameWeekIdx = games.map((gm) => remaining.findIndex((wk) => wk.week === gm.week));
   const pos = new Int32Array(T);
   const gameOutcome = new Int8Array(G);
 
@@ -232,6 +234,7 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
   const medN = Array.from({ length: W }, () => Array.from({ length: T }, () => [0, 0]));
   const medPlace = Array.from({ length: W }, () => Array.from({ length: T }, () => [new Float64Array(T), new Float64Array(T)]));
   const medAhead = Array.from({ length: W }, () => Array.from({ length: T }, () => [0, 0]));
+  const medFocusTop = Array.from({ length: W }, () => Array.from({ length: T }, () => [0, 0]));
 
   // Focus team's remaining record (H2H + median wins gained) and where it finished
   const maxGain = W * (median ? 2 : 1);
@@ -295,6 +298,7 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
         condN[k][o] += 1; condP[k][o] += focusIn; condPlace[k][o][focusPlace] += 1;
         if (pos[games[k].a] < focusPlace) condAhead[k][o][0] += 1;
         if (pos[games[k].b] < focusPlace) condAhead[k][o][1] += 1;
+        if (median && medOutcome[gameWeekIdx[k]][focus] === 1) condFocusTop[k][o] += 1;
       }
       if (median) {
         for (let wi = 0; wi < W; wi++) {
@@ -304,6 +308,7 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
             if (o < 0) continue;
             medN[wi][i][o] += 1; medPlace[wi][i][o][focusPlace] += 1;
             if (pos[i] < focusPlace) medAhead[wi][i][o] += 1;
+            if (mo[focus] === 1) medFocusTop[wi][i][o] += 1;
           }
         }
       }
@@ -341,6 +346,9 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
     // P(team a / team b finishes ahead of focus | outcome); [aAhead, bAhead]
     aheadIfA: condN[k][0] ? condAhead[k][0].map((c) => c / condN[k][0]) : null,
     aheadIfB: condN[k][1] ? condAhead[k][1].map((c) => c / condN[k][1]) : null,
+    // P(focus gets the median win that week | outcome)
+    focusTopIfA: median && condN[k][0] ? condFocusTop[k][0] / condN[k][0] : null,
+    focusTopIfB: median && condN[k][1] ? condFocusTop[k][1] / condN[k][1] : null,
   }));
 
   const norm = (arr, n) => (n ? Array.from(arr, (c) => c / n) : null);
@@ -353,6 +361,9 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
         // P(this team finishes ahead of focus | top half / bottom half)
         aheadIfTop: medN[wi][i][1] ? medAhead[wi][i][1] / medN[wi][i][1] : null,
         aheadIfBottom: medN[wi][i][0] ? medAhead[wi][i][0] / medN[wi][i][0] : null,
+        // P(focus gets the median win that week | this team top half / bottom half)
+        focusTopIfTop: medN[wi][i][1] ? medFocusTop[wi][i][1] / medN[wi][i][1] : null,
+        focusTopIfBottom: medN[wi][i][0] ? medFocusTop[wi][i][0] / medN[wi][i][0] : null,
       })))
     : [];
 

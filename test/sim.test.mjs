@@ -178,3 +178,14 @@ test("'finishes ahead of you' numbers behave sensibly", () => {
     assert.ok(md.aheadIfTop >= md.aheadIfBottom - 0.02, md.key);
   }
 });
+
+test("another team missing the median helps your own median chances", () => {
+  const m = buildModel(data);
+  const me = m.teams.findIndex((t) => t.rid === 4);
+  const r = simulate(m, { sims: 20000, focus: me });
+  for (const md of r.medians) {
+    if (md.team === me || md.focusTopIfTop == null || md.focusTopIfBottom == null) continue;
+    // 7 spots, 13 other teams: one fewer competitor in the top half can only help you
+    assert.ok(md.focusTopIfBottom >= md.focusTopIfTop - 0.02, md.key);
+  }
+});
