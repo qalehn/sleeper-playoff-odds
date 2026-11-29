@@ -203,3 +203,17 @@ ol.seedings li { padding: 8px 0; border-top: 1px solid var(--border); }
 .outcome-block .explain { margin: -4px 0 8px; }
 .outcome-block .sub-h { margin-top: 22px; }
 ol.seedings .spot { font-size: 13px; margin-bottom: 4px; }
+
+/* Rooting-guide explanations */
+.guide li.root-item { position: relative; padding-left: 30px; }
+.why-btn {
+  position: absolute; left: 0; top: 7px; width: 22px; height: 22px; padding: 0; line-height: 1;
+  border-radius: 50%; font-size: 15px; font-weight: 700; color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: transparent;
+}
+.why-btn:hover, .why-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.why { flex-basis: 100%; margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: var(--surface-0); font-size: 13px; }
+.why p { margin: 0 0 6px; }
+.why p:last-child { margin-bottom: 0; }
+.why-list { margin: 0 0 6px; padding-left: 18px; }
+.why-list li { display: list-item; border: 0; padding: 2px 0; }

@@ -7,7 +7,7 @@ Monte Carlo playoff and seed odds for a Sleeper fantasy football league. It's a 
 - Handles H2H plus **median** leagues, ties, divisions, and any playoff size
 - "Your team" card: odds if you win or lose each remaining game, plus a **rooting guide** for other matchups
 - **Seed targets**: root for making the playoffs, a bye, an exact seed (e.g. 4th), "N seed or better", or a seed range (e.g. 4th–6th) (`&target=eq:4`, `le:4`, `range:4-6`, `bye`)
-- **Median-aware rooting**: the guide covers H2H games and each team's top-half/bottom-half median result
+- **Median-aware rooting**: the guide covers H2H games and each team's top-half/bottom-half median result, each with a **+** that explains why (how the result changes which teams finish ahead of you)
 - **Live week**: for the week in progress, points already scored are locked in and only starters who haven't played are simulated (Sleeper projections + NFL schedule status), auto-refreshing every 5 min
 - **Most likely outcomes**: your remaining-record paths (with target odds for each), the most common seedings that hit your target, and the most likely playoff fields
 - **What-ifs**: tap a team on the schedule to lock in a win, and the odds re-run instantly

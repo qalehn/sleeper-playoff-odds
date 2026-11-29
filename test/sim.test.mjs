@@ -160,3 +160,21 @@ test("seed ranges", () => {
   assert.ok(Math.abs(targetProb(dist, "le:4", m) - 0.5) < 1e-12);
   assert.ok(Math.abs(targetProb(dist, "range:1-6", m) - targetProb(dist, "playoff", m)) < 1e-12);
 });
+
+test("'finishes ahead of you' numbers behave sensibly", () => {
+  const m = buildModel(data);
+  const me = m.teams.findIndex((t) => t.rid === 4);
+  const r = simulate(m, { sims: 20000, focus: me });
+  for (const g of r.games) {
+    if (!g.aheadIfA || !g.aheadIfB) continue;
+    [...g.aheadIfA, ...g.aheadIfB].forEach((p) => assert.ok(p >= 0 && p <= 1));
+    if (g.a === me || g.b === me) continue;
+    // winning can only help a team's chance of finishing ahead of you (small tolerance for noise)
+    assert.ok(g.aheadIfA[0] >= g.aheadIfB[0] - 0.02, `team a in ${g.key}`);
+    assert.ok(g.aheadIfB[1] >= g.aheadIfA[1] - 0.02, `team b in ${g.key}`);
+  }
+  for (const md of r.medians) {
+    if (md.team === me || md.aheadIfTop == null || md.aheadIfBottom == null) continue;
+    assert.ok(md.aheadIfTop >= md.aheadIfBottom - 0.02, md.key);
+  }
+});

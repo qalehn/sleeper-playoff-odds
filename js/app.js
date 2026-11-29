@@ -22,6 +22,7 @@ const state = {
   target: params.get("target") || "playoff", // playoff | bye | eq:N | le:N
   sims: 25000,
   result: null,
+  expanded: new Set(), // rooting-guide rows with their explanation open
   baseline: null,
 };
 
@@ -71,6 +72,16 @@ async function init() {
   });
   $("modelSelect").addEventListener("change", (e) => { state.modelType = e.target.value; rebuild(); });
   $("simsSelect").addEventListener("change", (e) => { state.sims = Number(e.target.value); run(); });
+  $("focusCard").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-why]");
+    if (!btn) return;
+    const key = btn.dataset.why, box = btn.parentElement.querySelector(".why");
+    const open = !state.expanded.has(key);
+    if (open) state.expanded.add(key); else state.expanded.delete(key);
+    btn.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "−" : "+";
+    box.hidden = !open;
+  });
   $("focusCard").addEventListener("change", (e) => {
     if (!e.target.closest(".target-pick")) return;
     const mode = $("targetMode").value;
@@ -269,8 +280,13 @@ function renderFocus(m, r, b) {
       ? (() => { const better = x.aBetter ? x.g.a : x.g.b, worse = x.aBetter ? x.g.b : x.g.a;
           return `<span class="tag">H2H</span> Root for <b>${esc(m.teams[better].name)}</b> over ${esc(m.teams[worse].name)}`; })()
       : `<span class="tag med">Median</span> Root for <b>${esc(m.teams[x.md.team].name)}</b> to ${x.aBetter ? "finish in the top half" : "finish in the bottom half"}`;
-    return `<li><span class="wk">Wk ${x.week}</span>${what} <span class="muted">(${pct(x.pBetter, 0)} likely)</span>
-      <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span></li>`;
+    const key = `${x.kind === "h2h" ? x.g.key : x.md.key}|${target}`;
+    const open = state.expanded.has(key);
+    return `<li class="root-item">
+      <button class="why-btn" type="button" data-why="${esc(key)}" aria-expanded="${open}" aria-label="Why root for this?">${open ? "−" : "+"}</button>
+      <span class="wk">Wk ${x.week}</span>${what} <span class="muted">(${pct(x.pBetter, 0)} likely)</span>
+      <span class="split">${pct(x.hi)} vs ${pct(x.lo)} <span class="delta up">${pts(x.impact)}</span></span>
+      <div class="why" ${open ? "" : "hidden"}>${whyText(x, m, target, tLabel)}</div></li>`;
   };
 
   const T = m.teams.length;
@@ -379,6 +395,64 @@ function renderOutcomes(m, r) {
 
 function validTarget(t, m) {
   return parseTarget(t, m) != null;
+}
+
+// Plain-English "why" for a rooting-guide row, built from the simulation's
+// "does this team finish ahead of you?" numbers under each outcome.
+function whyText(x, m, target, tLabel) {
+  const f = state.focus, me = m.teams[f];
+  const name = (i) => `<b>${esc(m.teams[i].name)}</b>`;
+  const W = (t) => t.wins + t.ties / 2;
+  const rel = (i) => {
+    const t = m.teams[i], d = W(t) - W(me);
+    if (!d) return `${record(t)}, tied with you`;
+    const n = Math.abs(d);
+    return `${record(t)}, ${n} game${n === 1 ? "" : "s"} ${d > 0 ? "ahead of" : "behind"} you`;
+  };
+  const R = parseTarget(target, m);
+  const exactish = R && R.lo > 1; // targets where some teams need to stay ahead of you
+  const out = [];
+  let effects; // [{ i, yes, no }] = P(team finishes ahead of you | rooted outcome / other outcome)
+
+  if (x.kind === "h2h") {
+    const g = x.g, win = x.aBetter ? g.a : g.b, lose = x.aBetter ? g.b : g.a;
+    const rooted = x.aBetter ? g.aheadIfA : g.aheadIfB, other = x.aBetter ? g.aheadIfB : g.aheadIfA;
+    const side = (i) => (i === g.a ? 0 : 1);
+    effects = [win, lose].map((i) => ({ i, yes: rooted[side(i)], no: other[side(i)] }));
+    out.push(`<p>${name(win)} (${rel(win)}) plays ${name(lose)} (${rel(lose)}).</p>`);
+  } else {
+    const i = x.md.team, top = x.aBetter;
+    effects = [{ i, yes: top ? x.md.aheadIfTop : x.md.aheadIfBottom, no: top ? x.md.aheadIfBottom : x.md.aheadIfTop }];
+    out.push(`<p>${name(i)} (${rel(i)}). Each week the top half of scorers get an extra win from the median game.
+      ${top
+        ? `A top-half week gives them that win, and also takes one of the ${Math.floor(m.teams.length / 2)} top-half spots away from the other teams around you.`
+        : `A bottom-half week means they miss it, which is like an extra loss in the standings.`}</p>`);
+  }
+
+  const L = m.live && m.live.week === x.week ? m.live.teams : null;
+  if (L) {
+    const now = effects.map((e) => L[e.i] && `${name(e.i)} has ${L[e.i].base.toFixed(1)} so far with ${L[e.i].left + L[e.i].playing || "no"} starter${L[e.i].left + L[e.i].playing === 1 ? "" : "s"} to go`).filter(Boolean);
+    if (now.length) out.push(`<p><span class="tag live">Live</span> ${now.join("; ")}. That's why this result is ${pct(x.pBetter, 0)} likely.</p>`);
+  }
+  const rows = effects.filter((e) => e.yes != null && e.no != null).map((e) => {
+    const d = e.yes - e.no;
+    const verdict = Math.abs(d) < 0.01 ? `<span class="muted">barely changes</span>`
+      : `<span class="delta ${d < 0 ? "up" : "down"}">${d < 0 ? "less" : "more"} likely to finish ahead of you</span>`;
+    return `<li>${name(e.i)} finishes ahead of you in <b>${pct(e.yes)}</b> of seasons with this result vs <b>${pct(e.no)}</b> if it goes the other way. ${verdict}</li>`;
+  });
+  if (rows.length) out.push(`<ul class="why-list">${rows.join("")}</ul>`);
+
+  const main = effects.filter((e) => e.yes != null && e.no != null)
+    .sort((a, b) => Math.abs(b.yes - b.no) - Math.abs(a.yes - a.no))[0];
+  if (main && Math.abs(main.yes - main.no) >= 0.01) {
+    const keepsBehind = main.yes < main.no;
+    out.push(`<p><b>In short:</b> it's mostly about ${name(main.i)}. This result makes them ${keepsBehind ? "less" : "more"} likely to finish ahead of you${
+      !keepsBehind && exactish ? `, and for ${esc(tLabel)} you need some teams to stay ahead of you, not just behind` : ""}.</p>`);
+  } else {
+    out.push(`<p><b>In short:</b> neither team's spot relative to yours moves much. The effect comes from how this result reshuffles the other teams near you${x.kind === "med" ? " (the median win goes to someone else instead)" : ""}.</p>`);
+  }
+  out.push(`<p class="muted">Net: your chance of ${esc(tLabel)} is ${pct(x.hi)} with this result vs ${pct(x.lo)} without it. It happens in ${pct(x.pBetter, 0)} of simulated seasons.</p>`);
+  return out.join("");
 }
 
 function currentOrder(m) {

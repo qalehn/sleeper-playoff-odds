@@ -220,6 +220,9 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
   const condP = Array.from({ length: G }, () => [0, 0]);
   // condPlace[g][outcome][place] = sims where game g went that way AND focus finished in that place
   const condPlace = Array.from({ length: G }, () => [new Float64Array(T), new Float64Array(T)]);
+  // condAhead[g][outcome][side] = sims where game g went that way AND team a (side 0) / b (side 1) finished ahead of focus
+  const condAhead = Array.from({ length: G }, () => [[0, 0], [0, 0]]);
+  const pos = new Int32Array(T);
   const gameOutcome = new Int8Array(G);
 
   // Median games: per remaining week, did each team finish in the top half?
@@ -228,6 +231,7 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
   const medTop = Array.from({ length: W }, () => new Float64Array(T));
   const medN = Array.from({ length: W }, () => Array.from({ length: T }, () => [0, 0]));
   const medPlace = Array.from({ length: W }, () => Array.from({ length: T }, () => [new Float64Array(T), new Float64Array(T)]));
+  const medAhead = Array.from({ length: W }, () => Array.from({ length: T }, () => [0, 0]));
 
   // Focus team's remaining record (H2H + median wins gained) and where it finished
   const maxGain = W * (median ? 2 : 1);
@@ -281,6 +285,7 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
     for (let p = 0; p < T; p++) {
       place[order[p]][p] += 1;
       if (order[p] === focus) focusPlace = p;
+      pos[order[p]] = p;
     }
     for (let i = 0; i < T; i++) winSum[i] += wins[i];
     if (focus != null) {
@@ -288,6 +293,8 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
       for (let k = 0; k < G; k++) {
         const o = gameOutcome[k];
         condN[k][o] += 1; condP[k][o] += focusIn; condPlace[k][o][focusPlace] += 1;
+        if (pos[games[k].a] < focusPlace) condAhead[k][o][0] += 1;
+        if (pos[games[k].b] < focusPlace) condAhead[k][o][1] += 1;
       }
       if (median) {
         for (let wi = 0; wi < W; wi++) {
@@ -296,6 +303,7 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
             const o = mo[i];
             if (o < 0) continue;
             medN[wi][i][o] += 1; medPlace[wi][i][o][focusPlace] += 1;
+            if (pos[i] < focusPlace) medAhead[wi][i][o] += 1;
           }
         }
       }
@@ -330,6 +338,9 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
     // focus team's finishing-place distribution given each outcome (null if outcome never happened)
     focusDistIfA: condN[k][0] ? Array.from(condPlace[k][0], (c) => c / condN[k][0]) : null,
     focusDistIfB: condN[k][1] ? Array.from(condPlace[k][1], (c) => c / condN[k][1]) : null,
+    // P(team a / team b finishes ahead of focus | outcome); [aAhead, bAhead]
+    aheadIfA: condN[k][0] ? condAhead[k][0].map((c) => c / condN[k][0]) : null,
+    aheadIfB: condN[k][1] ? condAhead[k][1].map((c) => c / condN[k][1]) : null,
   }));
 
   const norm = (arr, n) => (n ? Array.from(arr, (c) => c / n) : null);
@@ -339,6 +350,9 @@ export function simulate(model, { sims = 20000, locks = {}, focus = null, seed =
         pTop: medTop[wi][i] / sims,
         focusDistIfTop: norm(medPlace[wi][i][1], medN[wi][i][1]),
         focusDistIfBottom: norm(medPlace[wi][i][0], medN[wi][i][0]),
+        // P(this team finishes ahead of focus | top half / bottom half)
+        aheadIfTop: medN[wi][i][1] ? medAhead[wi][i][1] / medN[wi][i][1] : null,
+        aheadIfBottom: medN[wi][i][0] ? medAhead[wi][i][0] / medN[wi][i][0] : null,
       })))
     : [];
 
